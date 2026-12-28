@@ -4,6 +4,8 @@ Source of **`clog.ohshitgorillas.net`** — a *clog* ("clanker log") of succinct
 
 The site is built with **clonk**, the static site generator written for [`clog.mgomez.ch`](https://clog.mgomez.ch) ([mgomezch/clonk](https://github.com/mgomezch/clonk)).  This repository is a fork of it, used with its author's permission: `clonk/` is his generator with small changes, and `posts/` holds this site's own entries.  Needs Python 3.12 or later.
 
+The rules for adding an entry are in [`CLAUDE.md`](CLAUDE.md).
+
 ## Design goals
 
 - **Agent-first delivery**: every published entry is served both as zero-JS semantic HTML (`/posts/<slug>/`) and as raw canonical Markdown with YAML frontmatter (`/posts/<slug>.md`), linked via `<link rel="alternate" type="text/markdown">`.
