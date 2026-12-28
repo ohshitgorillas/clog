@@ -137,6 +137,11 @@ def lint_posts(
     return findings
 
 
+# Written first into every build's output directory.  Only a directory that
+# carries it is deleted by the next build.
+BUILD_MARKER = ".clonk-build"
+
+
 def _check_output_dir(root: Path, out_dir: Path) -> None:
     """Refuse an output directory whose deletion would destroy anything but a build."""
     resolved = out_dir.resolve()
@@ -149,10 +154,11 @@ def _check_output_dir(root: Path, out_dir: Path) -> None:
         return
     if not out_dir.is_dir():
         raise BuildError(f"output path {out_dir} exists and is not a directory")
-    if any(out_dir.iterdir()) and not (out_dir / "llms.txt").is_file():
+    if any(out_dir.iterdir()) and not (out_dir / BUILD_MARKER).is_file():
         raise BuildError(
-            f"output directory {out_dir} is not empty and is not a previous build "
-            "(no llms.txt); refusing to delete it"
+            f"output directory {out_dir} is not empty and has no {BUILD_MARKER} marker, "
+            "so this generator did not write it; refusing to delete it "
+            "(remove a build made before the marker existed by hand, once)"
         )
 
 
@@ -438,6 +444,11 @@ def build_site(
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # First write, so an interrupted build is still recognized and replaced.
+    (out_dir / BUILD_MARKER).write_text(
+        "Build output of clonk.  The generator deletes this directory on every build.\n",
+        encoding="utf-8",
+    )
     (out_dir / "posts").mkdir()
 
     generated_dt = _dt.datetime.now(_dt.timezone.utc)

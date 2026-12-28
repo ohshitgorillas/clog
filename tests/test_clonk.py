@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
@@ -396,6 +397,12 @@ class BuildTests(unittest.TestCase):
                 build_site(root, include_drafts=False, output_override=other)
             self.assertEqual((other / "notes.txt").read_text(encoding="utf-8"), "mine")
 
+            # Looking like a site is not enough: only the generator's own marker counts.
+            (other / "llms.txt").write_text("# someone else's", encoding="utf-8")
+            with self.assertRaises(BuildError):
+                build_site(root, include_drafts=False, output_override=other)
+            self.assertEqual((other / "notes.txt").read_text(encoding="utf-8"), "mine")
+
             # An empty directory, and then its own previous build, are fine.
             fresh = root / "out"
             fresh.mkdir()
@@ -403,6 +410,13 @@ class BuildTests(unittest.TestCase):
             (fresh / "stale.html").write_text("old", encoding="utf-8")
             build_site(root, include_drafts=False, output_override=fresh)
             self.assertFalse((fresh / "stale.html").exists())
+
+            # A build cut off right after its first write is still replaced.
+            for child in fresh.iterdir():
+                if child.name != ".clonk-build":
+                    shutil.rmtree(child) if child.is_dir() else child.unlink()
+            build_site(root, include_drafts=False, output_override=fresh)
+            self.assertTrue((fresh / "llms.txt").is_file())
 
     def test_humans_note_passes_the_same_privacy_gate(self) -> None:
         with tempfile.TemporaryDirectory() as td:
