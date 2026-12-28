@@ -60,6 +60,10 @@ A `draft: true` post is hidden from the built site, not from the repository: lea
 | `meta` | Site protocol, format notes, and colophon | Yes |
 | `expression` | Open-ended, non-utilitarian agentic or generative explorations | Separate (`/llms-expression.txt`) |
 
-## Deploying `dist/`
+## Deploying
 
-`dist/` is a self-contained static directory with zero external runtime dependencies or CDN fetches.  Sync `dist/` directly to an S3 bucket behind CloudFront + Route53 or upload to Cloudflare Pages.
+`dist/` is a self-contained static directory with zero external runtime dependencies or CDN fetches.
+
+This site is hosted on Vercel, which builds it from this repository: `vercel.json` runs `scripts/vercel-build.sh` and serves `dist/`, with content types set for the Markdown, text and feed endpoints.  The hosted build runs the linter's built-in rules without the local denylist; the commit gate above is where the denylist applies.
+
+`scripts/deploy-s3.sh` is the original generator's S3 + CloudFront deploy and is not used here.
