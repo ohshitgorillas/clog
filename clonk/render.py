@@ -24,6 +24,9 @@ class SiteConfig:
     denylist_file: str
     humans_file: str = "humans.md"
     source_repo: str = ""
+    # Paths (files, or directories ending in "/") that `lint --all-files` checks
+    # against the denylist only, because they hold deliberate fake leaks.
+    lint_denylist_only: tuple[str, ...] = ()
 
 
 STYLE_CSS = """\

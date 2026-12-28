@@ -7,6 +7,7 @@ import datetime as _dt
 from email.utils import format_datetime as _format_rfc2822
 import html
 import json
+import os
 from pathlib import Path
 import shutil
 import tomllib
@@ -52,7 +53,15 @@ def load_site_config(root: Path) -> SiteConfig:
         denylist_file=raw.get("denylist_file", ".clonk-denylist.local"),
         humans_file=raw.get("humans_file", "humans.md"),
         source_repo=raw.get("source_repo", "").rstrip("/"),
+        lint_denylist_only=_str_tuple(raw, "lint_denylist_only"),
     )
+
+
+def _str_tuple(raw: dict, key: str) -> tuple[str, ...]:
+    value = raw.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise BuildError(f"site.toml: {key!r} must be a list of non-empty strings")
+    return tuple(value)
 
 
 def load_all_posts(root: Path, site: SiteConfig) -> list[Post]:
@@ -134,6 +143,89 @@ def lint_posts(
         findings.extend(
             lint_text(humans_path, humans_path.read_text(encoding="utf-8"), denylist)
         )
+    return findings
+
+
+# Directories `lint --all-files` never enters: git's own data, a local virtual
+# environment and bytecode caches.  None of them is ever part of a commit.
+_TREE_SKIP_DIRS = frozenset({".git", ".venv", "__pycache__"})
+
+
+def lint_tree(
+    root: Path,
+    site: SiteConfig,
+    posts: list[Post],
+    *,
+    allow_binary_artifacts: bool = False,
+) -> list[LintFinding]:
+    """Lint every file under the root that ``lint_posts`` does not already cover.
+
+    For a clean export of what is about to be committed (.githooks/pre-commit),
+    where the tree holds exactly those files: a leak in a README, a config or a
+    script is as public as one in a post once the repository is pushed.
+    """
+    denylist_path = root / site.denylist_file if site.denylist_file else None
+    # A missing denylist is lint_posts' finding; here it only means no entries.
+    denylist = load_denylist(denylist_path, require_exists=False)
+
+    covered: set[Path] = set()
+    for post in posts:
+        covered.add(post.source_path.resolve())
+        covered.update(a.source_path.resolve() for a in post.artifacts)
+    if site.humans_file:
+        covered.add((root / site.humans_file).resolve())
+    if denylist_path is not None:
+        covered.add(denylist_path.resolve())
+    out_dir = (root / site.output_dir).resolve()
+
+    def denylist_only(rel: str) -> bool:
+        return any(
+            rel.startswith(entry) if entry.endswith("/") else rel == entry
+            for entry in site.lint_denylist_only
+        )
+
+    def check(path: Path, text: str) -> list[LintFinding]:
+        found = lint_text(path, text, denylist)
+        if denylist_only(path.relative_to(root).as_posix()):
+            found = [f for f in found if f.rule_id.startswith("denylist:")]
+        return found
+
+    findings: list[LintFinding] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        here = Path(dirpath)
+        kept: list[str] = []
+        for name in sorted(dirnames):
+            sub = here / name
+            if sub.is_symlink():
+                # Not entered, but the link itself is committed: lint its target.
+                findings.extend(check(sub, os.readlink(sub)))
+            elif name not in _TREE_SKIP_DIRS and sub.resolve() != out_dir:
+                kept.append(name)
+        dirnames[:] = kept
+
+        for name in sorted(filenames):
+            path = here / name
+            if path.is_symlink():
+                findings.extend(check(path, os.readlink(path)))
+                continue
+            if path.resolve() in covered:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                if not allow_binary_artifacts:
+                    findings.append(
+                        LintFinding(
+                            path,
+                            0,
+                            "binary-file",
+                            "binary file cannot be text-linted; inspect manually "
+                            "and pass --allow-binary-artifacts to commit it",
+                            path.relative_to(root).as_posix(),
+                        )
+                    )
+                continue
+            findings.extend(check(path, text))
     return findings
 
 

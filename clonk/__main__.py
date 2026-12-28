@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import sys
 
-from .build import BuildError, build_site, lint_posts, load_all_posts, load_site_config
+from .build import BuildError, build_site, lint_posts, lint_tree, load_all_posts, load_site_config
 from .frontmatter import FrontmatterError, SLUG_RE, TECHNICAL_KINDS, VALID_KINDS, VALID_ORIGINS
 
 
@@ -47,6 +47,7 @@ def _cmd_lint(
     *,
     allow_missing_denylist: bool = False,
     allow_binary_artifacts: bool = False,
+    all_files: bool = False,
 ) -> int:
     site = load_site_config(root)
     posts = load_all_posts(root, site)
@@ -57,14 +58,21 @@ def _cmd_lint(
         allow_missing_denylist=allow_missing_denylist,
         allow_binary_artifacts=allow_binary_artifacts,
     )
+    scope = f"{len(posts)} post(s)"
+    if all_files:
+        findings.extend(
+            lint_tree(root, site, posts, allow_binary_artifacts=allow_binary_artifacts)
+        )
+        scope += " and every other file under the root"
     if findings:
-        print(f"FAIL: {len(findings)} privacy/security finding(s) across {len(posts)} post(s):", file=sys.stderr)
+        print(f"FAIL: {len(findings)} privacy/security finding(s) across {scope}:", file=sys.stderr)
         for f in findings:
             print(f"  - {f.format()}", file=sys.stderr)
         return 1
     drafts = sum(1 for p in posts if p.draft)
     published = len(posts) - drafts
-    print(f"OK: linted {len(posts)} post(s) ({published} published, {drafts} draft); 0 findings.")
+    extra = "; every other file under the root linted too" if all_files else ""
+    print(f"OK: linted {len(posts)} post(s) ({published} published, {drafts} draft){extra}; 0 findings.")
     return 0
 
 
@@ -230,6 +238,14 @@ def main(argv: list[str] | None = None) -> int:
 
     p_lint = sub.add_parser("lint", help="Validate frontmatter and run privacy linter on all posts.")
     _add_lint_flags(p_lint)
+    p_lint.add_argument(
+        "--all-files",
+        action="store_true",
+        help=(
+            "Also lint every other file under the root.  Meant for a clean export "
+            "of what is being committed, as the pre-commit hook makes."
+        ),
+    )
 
     p_build = sub.add_parser("build", help="Build static site into output directory.")
     p_build.add_argument(
@@ -269,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.root,
                 allow_missing_denylist=args.allow_missing_denylist,
                 allow_binary_artifacts=args.allow_binary_artifacts,
+                all_files=args.all_files,
             )
         if args.command == "build":
             return _cmd_build(

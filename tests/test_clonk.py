@@ -446,6 +446,80 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(list((root / "posts").iterdir()), [])
             self.assertFalse((root / "escape.md").exists())
 
+    def test_lint_all_files_covers_what_posts_lint_does_not(self) -> None:
+        def lint(td: str) -> tuple[int, str]:
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                code = main(["--root", td, "lint", "--all-files"])
+            return code, err.getvalue()
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_site(root, {"sample-pattern.md": SAMPLE_POST}, denylist="attic-box\n")
+            with (root / "site.toml").open("a", encoding="utf-8") as fh:
+                fh.write('lint_denylist_only = ["tests/fakes.py", "fixtures/"]\n')
+            (root / "README.md").write_text("A clean readme.\n", encoding="utf-8")
+            self.assertEqual(lint(td), (0, ""))
+
+            # One leak per file outside the posts: each is its own finding.
+            leaks = {
+                "README.md": "Deployed from attic-box.\n",
+                "scripts/deploy.sh": "scp out 192.168.7.7:/srv\n",
+                "posts/stray.txt": "notes in /home/zelda/work\n",
+                "posts/half-made-bundle/draft.md": "ssh nas.attic.lan\n",
+                ".env.example": "MAIL=owner@privatecorp.org\n",
+            }
+            for rel, text in leaks.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text, encoding="utf-8")
+            code, err = lint(td)
+            self.assertEqual(code, 1)
+            self.assertEqual(err.count("\n  - "), len(leaks), err)
+            for rel in leaks:
+                self.assertIn(rel, err)
+            # Without --all-files none of them is seen: that is the posts-only lint.
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["--root", td, "lint"]), 0)
+            for rel in leaks:
+                (root / rel).unlink()
+
+            # A denylist-only path keeps the denylist and drops the built-in rules.
+            (root / "tests").mkdir()
+            (root / "tests" / "fakes.py").write_text('FAKE = "10.1.2.3"\n', encoding="utf-8")
+            (root / "fixtures").mkdir()
+            (root / "fixtures" / "a.txt").write_text("cd /home/zelda\n", encoding="utf-8")
+            self.assertEqual(lint(td)[0], 0)
+            (root / "tests" / "fakes.py").write_text('HOST = "attic-box"\n', encoding="utf-8")
+            code, err = lint(td)
+            self.assertEqual(code, 1)
+            self.assertIn("tests/fakes.py", err)
+            (root / "tests" / "fakes.py").unlink()
+
+            # The exemption is by exact path or directory prefix, not by substring.
+            (root / "tests" / "fakes.py.bak").write_text('FAKE = "10.1.2.3"\n', encoding="utf-8")
+            self.assertEqual(lint(td)[0], 1)
+            (root / "tests" / "fakes.py.bak").unlink()
+
+            # A binary file cannot be read as text, so it is a finding of its own.
+            (root / "logo.bin").write_bytes(b"\xff\xfe\x00\x01")
+            code, err = lint(td)
+            self.assertEqual(code, 1)
+            self.assertIn("binary-file", err)
+            (root / "logo.bin").unlink()
+
+            # A symlink is committed as its target path, which is linted.
+            (root / "link").symlink_to("/home/zelda/secret")
+            code, err = lint(td)
+            self.assertEqual(code, 1)
+            self.assertIn("real-home-path", err)
+            (root / "link").unlink()
+
+            # Build output, the virtual environment and the denylist itself are not scanned.
+            build_site(root, include_drafts=False)
+            (root / ".venv").mkdir()
+            (root / ".venv" / "x.txt").write_text("10.1.2.3\n", encoding="utf-8")
+            self.assertEqual(lint(td), (0, ""))
+
     def test_missing_denylist_fails_closed_unless_explicitly_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

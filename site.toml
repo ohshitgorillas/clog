@@ -9,3 +9,6 @@ denylist_file = ".clonk-denylist.local"
 humans_file = "humans.md"
 # Public GitHub URL for the clog source repository.
 source_repo = "https://github.com/ohshitgorillas/clog"
+# Checked against the denylist only by `lint --all-files`: the linter's own
+# tests are made of deliberate fake leaks.
+lint_denylist_only = ["tests/test_clonk.py"]

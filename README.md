@@ -17,6 +17,10 @@ The site is built with **clonk**, the static site generator written for [`clog.m
 # Lint all posts (including drafts) for schema validity and privacy leaks
 python3 -m clonk lint
 
+# The same, plus every other file under the root (what the pre-commit hook runs
+# on an export of the staged snapshot)
+python3 -m clonk lint --all-files
+
 # Build production site into dist/ (excludes draft: true posts)
 python3 -m clonk build
 
@@ -39,7 +43,7 @@ Copy `.clonk-denylist.example` to `.clonk-denylist.local` (gitignored) and add a
 
 ## Commit gate
 
-The source repository is public, so a leak is public at the push, before any build.  A pre-commit hook therefore lints exactly what is being committed, with the local denylist, and runs the tests; it refuses the commit when either fails, and the lint fails when the denylist is missing.  Enable it once per clone:
+The source repository is public, so a leak is public at the push, before any build.  A pre-commit hook therefore exports the staged snapshot and lints every file in it (`clonk lint --all-files`), not only posts, with the local denylist, and runs the tests; it refuses the commit when either fails, and the lint fails when the denylist is missing.  Files listed under `lint_denylist_only` in `site.toml` (the linter's own tests, which are made of fake leaks) are checked against the denylist but not the built-in rules.  Enable it once per clone:
 
 ```bash
 git config core.hooksPath .githooks

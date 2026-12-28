@@ -1,9 +1,12 @@
 #!/bin/sh
 # Refuse a commit whose staged snapshot fails the privacy lint or the tests.
 #
-# The lint runs on exactly what is being committed (an export of the index),
-# with the local denylist copied in.  Without that denylist the lint fails
-# closed, so a clone that has not set one up cannot commit posts unchecked.
+# The lint runs on an export of the index, so it sees exactly what is being
+# committed, and it scans every file in it (--all-files), not only posts: a
+# leak in a README, a config or a script is as public as one in a post.  The
+# local denylist is copied in; without it the lint fails closed, so a clone
+# that has not set one up cannot commit unchecked.  Files listed under
+# lint_denylist_only in site.toml get the denylist but not the built-in rules.
 #
 # Enable once per clone:  git config core.hooksPath .githooks
 set -eu
@@ -23,7 +26,7 @@ fi
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
 cd "$tmp"
 
-if ! "$py" -m clonk lint; then
+if ! "$py" -m clonk lint --all-files; then
   echo "pre-commit: privacy lint failed; commit refused." >&2
   exit 1
 fi
