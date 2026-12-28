@@ -194,8 +194,6 @@ def lint_tree(
         covered.update(a.source_path.resolve() for a in post.artifacts)
     if site.humans_file:
         covered.add((root / site.humans_file).resolve())
-    if denylist_path is not None:
-        covered.add(denylist_path.resolve())
 
     def denylist_only(rel: str) -> bool:
         return any(
@@ -209,6 +207,17 @@ def lint_tree(
             found = [f for f in found if f.rule_id.startswith("denylist:")]
         return found
 
+    def check_name(path: Path) -> list[LintFinding]:
+        # A path is committed too: a file named after a private host leaks it
+        # whatever the file holds.  Directory names are covered through the
+        # paths of the files inside them.
+        return [
+            LintFinding(path, 0, f.rule_id, f"in the path itself: {f.message}", f.excerpt)
+            for f in check(path, path.relative_to(root).as_posix())
+        ]
+
+    denylist_resolved = denylist_path.resolve() if denylist_path is not None else None
+
     findings: list[LintFinding] = []
     for dirpath, dirnames, filenames in os.walk(root):
         here = Path(dirpath)
@@ -216,7 +225,9 @@ def lint_tree(
         for name in sorted(dirnames):
             sub = here / name
             if sub.is_symlink():
-                # Not entered, but the link itself is committed: lint its target.
+                # Not entered, but the link itself is committed: lint its
+                # name and its target.
+                findings.extend(check_name(sub))
                 findings.extend(check(sub, os.readlink(sub)))
             elif name not in _TREE_SKIP_DIRS:
                 kept.append(name)
@@ -225,8 +236,14 @@ def lint_tree(
         for name in sorted(filenames):
             path = here / name
             if path.is_symlink():
+                findings.extend(check_name(path))
                 findings.extend(check(path, os.readlink(path)))
                 continue
+            if path.resolve() == denylist_resolved:
+                continue
+            # Posts and their companion files included: lint_posts reads what
+            # they hold, not what they are called.
+            findings.extend(check_name(path))
             if path.resolve() in covered:
                 continue
             try:

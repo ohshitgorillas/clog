@@ -529,6 +529,23 @@ class BuildTests(unittest.TestCase):
             self.assertIn("real-home-path", err)
             (root / "link").unlink()
 
+            # A path is committed too, whatever the file holds: a plain file, a
+            # directory, and a post whose content is clean.
+            named = {
+                "attic-box-notes.txt": "nothing private in here\n",
+                "hosts/attic-box/readme.txt": "nothing private in here\n",
+                "posts/attic-box.md": SAMPLE_POST.replace(
+                    "slug: sample-pattern", "slug: second-pattern"
+                ),
+            }
+            for rel, text in named.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text, encoding="utf-8")
+                code, err = lint(td)
+                self.assertEqual((code, err.count("\n  - ")), (1, 1), rel)
+                self.assertIn("in the path itself", err)
+                (root / rel).unlink()
+
             # Only git's own data and the denylist itself are left out.
             (root / ".git").mkdir()
             (root / ".git" / "config").write_text("url = 10.1.2.3\n", encoding="utf-8")
