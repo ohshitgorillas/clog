@@ -12,7 +12,7 @@ from pathlib import Path
 import shutil
 import tomllib
 
-from .frontmatter import Post, TECHNICAL_KINDS, VALID_KINDS, VALID_ORIGINS, parse_post
+from .frontmatter import Post, TECHNICAL_KINDS, VALID_KINDS, VALID_ORIGINS, decode_text, parse_post
 from .linter import LintFinding, load_denylist, lint_text
 from .render import (
     STYLE_CSS,
@@ -246,9 +246,8 @@ def lint_tree(
             findings.extend(check_name(path))
             if path.resolve() in covered:
                 continue
-            try:
-                text = path.read_text(encoding="utf-8")
-            except UnicodeDecodeError:
+            text = decode_text(path.read_bytes())
+            if text is None:
                 if not allow_binary_artifacts:
                     findings.append(
                         LintFinding(

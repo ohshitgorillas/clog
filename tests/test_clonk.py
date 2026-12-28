@@ -522,6 +522,14 @@ class BuildTests(unittest.TestCase):
             self.assertIn("binary-file", err)
             (root / "logo.bin").unlink()
 
+            # So is text a rule could never match: UTF-16 without a byte order
+            # mark decodes as UTF-8 with a NUL between the letters.
+            (root / "notes.txt").write_bytes("host 10.1.2.3".encode("utf-16-le"))
+            code, err = lint(td)
+            self.assertEqual(code, 1)
+            self.assertIn("binary-file", err)
+            (root / "notes.txt").unlink()
+
             # A symlink is committed as its target path, which is linted.
             (root / "link").symlink_to("/home/zelda/secret")
             code, err = lint(td)

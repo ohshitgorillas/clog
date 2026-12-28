@@ -296,6 +296,20 @@ def _validate_str_list(value: Any, field: str, path: Path, *, lowercase: bool = 
     return tuple(cleaned)
 
 
+def decode_text(raw: bytes) -> str | None:
+    """Return the text of a file the linter can read, or None for a binary one.
+
+    Valid UTF-8 is not enough: UTF-16 without a byte order mark decodes as
+    UTF-8 with a NUL between the letters, which no rule would ever match.
+    """
+    if b"\x00" in raw:
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
 def _discover_artifacts(bundle_dir: Path | None) -> tuple[Artifact, ...]:
     """Collect companion files inside a leaf-bundle post directory."""
     if bundle_dir is None:
@@ -313,11 +327,7 @@ def _discover_artifacts(bundle_dir: Path | None) -> tuple[Artifact, ...]:
         ) or candidate.suffix == ".pyc":
             continue
         raw = candidate.read_bytes()
-        try:
-            raw.decode("utf-8")
-            is_text = b"\x00" not in raw
-        except UnicodeDecodeError:
-            is_text = False
+        is_text = decode_text(raw) is not None
         items.append(
             Artifact(
                 rel_path=rel.as_posix(),
