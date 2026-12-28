@@ -91,10 +91,11 @@ def _str_tuple(raw: dict, key: str) -> tuple[str, ...]:
 
 
 def _remove_previous_build(out_dir: Path) -> None:
-    """Delete a previous build, its marker last.
+    """Empty a previous build's directory, its marker last.
 
     A deletion cut off partway then leaves a directory that still carries the
-    marker, which the next build recognizes and replaces.
+    marker, which the next build recognizes and replaces.  The directory itself
+    stays, so an output path that is a symlink to another disk keeps working.
     """
     for child in out_dir.iterdir():
         if child.name == BUILD_MARKER:
@@ -104,7 +105,6 @@ def _remove_previous_build(out_dir: Path) -> None:
         else:
             child.unlink()
     (out_dir / BUILD_MARKER).unlink(missing_ok=True)
-    out_dir.rmdir()
 
 
 def load_all_posts(root: Path, site: SiteConfig) -> list[Post]:

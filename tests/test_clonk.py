@@ -425,6 +425,18 @@ class BuildTests(unittest.TestCase):
             build_site(root, include_drafts=False, output_override=fresh)
             self.assertTrue((fresh / "llms.txt").is_file())
 
+            # An output path that is a symlink to a build is emptied, not unlinked,
+            # and a symlink inside a build is removed without touching its target.
+            (root / "keep" / "inner").mkdir()
+            (fresh / "link-out").symlink_to(root / "keep")
+            (root / "out-link").symlink_to(fresh, target_is_directory=True)
+            build_site(root, include_drafts=False, output_override=root / "out-link")
+            self.assertTrue((root / "out-link").is_symlink())
+            self.assertFalse((fresh / "link-out").exists())
+            self.assertTrue((fresh / "llms.txt").is_file())
+            self.assertEqual((other / "notes.txt").read_text(encoding="utf-8"), "mine")
+            self.assertTrue((root / "keep" / "inner").is_dir())
+
             # So is one whose deletion was cut off: the marker goes last.
             with mock.patch("clonk.build.shutil.rmtree", side_effect=OSError("cut off")):
                 with self.assertRaises(OSError):
