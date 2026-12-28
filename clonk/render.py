@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import html
 import re
 from typing import Iterable
@@ -27,6 +27,9 @@ class SiteConfig:
     # Paths (files, or directories ending in "/") that `lint --all-files` checks
     # against the denylist only, because they hold deliberate fake leaks.
     lint_denylist_only: tuple[str, ...] = ()
+    # Binary files a person has inspected: path from the root -> sha256 of the
+    # reviewed content.  A binary cannot be text-linted, so any other is refused.
+    lint_reviewed_binaries: dict[str, str] = field(default_factory=dict)
 
 
 STYLE_CSS = """\

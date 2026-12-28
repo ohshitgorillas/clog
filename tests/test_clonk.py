@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -515,12 +516,36 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(lint(td)[0], 1)
             (root / "tests" / "fakes.py.bak").unlink()
 
-            # A binary file cannot be read as text, so it is a finding of its own.
-            (root / "logo.bin").write_bytes(b"\xff\xfe\x00\x01")
-            code, err = lint(td)
-            self.assertEqual(code, 1)
-            self.assertIn("binary-file", err)
-            (root / "logo.bin").unlink()
+            # A binary file cannot be read as text, so it is a finding of its own,
+            # until its path and content hash are recorded as reviewed.
+            site_toml = (root / "site.toml").read_text(encoding="utf-8")
+            for rel in ("logo.bin", "posts/a-bundle/chart.bin"):
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if rel.startswith("posts/"):
+                    (target.parent / "index.md").write_text(
+                        SAMPLE_POST.replace("slug: sample-pattern", "slug: a-bundle"),
+                        encoding="utf-8",
+                    )
+                target.write_bytes(b"\xff\xfe\x00\x01")
+                code, err = lint(td)
+                self.assertEqual(code, 1, rel)
+                self.assertIn("binary-", err)
+                self.assertIn("[lint_reviewed_binaries]", err)
+
+                digest = hashlib.sha256(target.read_bytes()).hexdigest()
+                self.assertIn(f'"{rel}" = "{digest}"', err)
+                (root / "site.toml").write_text(
+                    site_toml + f'[lint_reviewed_binaries]\n"{rel}" = "{digest}"\n',
+                    encoding="utf-8",
+                )
+                self.assertEqual(lint(td), (0, ""))
+
+                # The review is of that content: a changed file is refused again.
+                target.write_bytes(b"\xff\xfe\x00\x02")
+                self.assertEqual(lint(td)[0], 1, rel)
+                (root / "site.toml").write_text(site_toml, encoding="utf-8")
+                shutil.rmtree(target.parent) if rel.startswith("posts/") else target.unlink()
 
             # So is text a rule could never match: UTF-16 without a byte order
             # mark decodes as UTF-8 with a NUL between the letters.

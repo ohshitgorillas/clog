@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import datetime as _dt
+import hashlib
 from email.utils import format_datetime as _format_rfc2822
 import html
 import json
@@ -54,6 +55,31 @@ def load_site_config(root: Path) -> SiteConfig:
         humans_file=raw.get("humans_file", "humans.md"),
         source_repo=raw.get("source_repo", "").rstrip("/"),
         lint_denylist_only=_str_tuple(raw, "lint_denylist_only"),
+        lint_reviewed_binaries=_sha256_table(raw, "lint_reviewed_binaries"),
+    )
+
+
+def _sha256_table(raw: dict, key: str) -> dict[str, str]:
+    value = raw.get(key, {})
+    if not isinstance(value, dict) or not all(
+        isinstance(v, str) and len(v) == 64 and all(c in "0123456789abcdef" for c in v)
+        for v in value.values()
+    ):
+        raise BuildError(
+            f"site.toml: [{key}] must map each path to a lowercase sha256 hex digest"
+        )
+    return dict(value)
+
+
+def _unreviewed_binary(root: Path, site: SiteConfig, path: Path, sha256: str) -> str | None:
+    """Return what to say about a binary file, or None when it has been reviewed."""
+    rel = path.relative_to(root).as_posix()
+    if site.lint_reviewed_binaries.get(rel) == sha256:
+        return None
+    return (
+        "binary file cannot be text-linted; inspect it, then record it in site.toml "
+        f'under [lint_reviewed_binaries] as "{rel}" = "{sha256}" '
+        "(or pass --allow-binary-artifacts for this run)"
     )
 
 
@@ -143,16 +169,19 @@ def lint_posts(
                 text = artifact.source_path.read_text(encoding="utf-8")
                 findings.extend(lint_text(artifact.source_path, text, denylist))
             elif not allow_binary_artifacts:
-                findings.append(
-                    LintFinding(
-                        artifact.source_path,
-                        0,
-                        "binary-artifact",
-                        "binary companion file cannot be text-linted; "
-                        "inspect manually and pass --allow-binary-artifacts to publish",
-                        artifact.rel_path,
-                    )
+                message = _unreviewed_binary(
+                    root, site, artifact.source_path, artifact.sha256
                 )
+                if message is not None:
+                    findings.append(
+                        LintFinding(
+                            artifact.source_path,
+                            0,
+                            "binary-artifact",
+                            message,
+                            artifact.rel_path,
+                        )
+                    )
 
     # The human note is published verbatim, so it passes the same gate.
     humans_path = root / site.humans_file if site.humans_file else None
@@ -246,16 +275,19 @@ def lint_tree(
             findings.extend(check_name(path))
             if path.resolve() in covered:
                 continue
-            text = decode_text(path.read_bytes())
+            raw = path.read_bytes()
+            text = decode_text(raw)
             if text is None:
-                if not allow_binary_artifacts:
+                message = _unreviewed_binary(
+                    root, site, path, hashlib.sha256(raw).hexdigest()
+                )
+                if message is not None and not allow_binary_artifacts:
                     findings.append(
                         LintFinding(
                             path,
                             0,
                             "binary-file",
-                            "binary file cannot be text-linted; inspect manually "
-                            "and pass --allow-binary-artifacts to commit it",
+                            message,
                             path.relative_to(root).as_posix(),
                         )
                     )

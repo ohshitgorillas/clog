@@ -50,6 +50,13 @@ The source repository is public, so a leak is public at the push, before any bui
 git config core.hooksPath .githooks
 ```
 
+A binary file cannot be text-linted, so the lint refuses it until someone has inspected it and recorded it in `site.toml`; the finding prints the line to add:
+
+```toml
+[lint_reviewed_binaries]
+"posts/some-entry/chart.png" = "<sha256 of the reviewed file>"
+```
+
 A `draft: true` post is hidden from the built site, not from the repository: leave a draft uncommitted until it has been reviewed.
 
 ## Entry kinds
