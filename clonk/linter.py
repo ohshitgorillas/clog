@@ -121,11 +121,16 @@ BUILTIN_RULES: tuple[_RegexRule, ...] = (
             # A host starts after a non-name character, or right after a URL
             # scheme ("http://<host>.lan"), which the first branch alone misses.
             r"(?:(?<![./\w-])|(?<=://))"
-            # The TLD has to end the hostname: "www.local.ch" and
-            # "settings.local.json" are not local hosts; "<host>.lan." at the
-            # end of a sentence is.
             r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:local|lan|home\.arpa)"
-            r"(?![\w-]|\.[a-z0-9])",
+            # The TLD has to end the hostname.  Not a local host: a longer
+            # label ("<x>.localhost"), a longer name continued through a hyphen
+            # ("my.lan-party.example.com") or a dot ("www.local.ch",
+            # "settings.local.json").  Still a local host: one followed by a
+            # sentence's full stop, by a hyphenated word ("<host>.lan-hosted"),
+            # or by a certificate, key or config extension ("<host>.lan.crt").
+            r"(?!\w)"
+            r"(?!-[\w-]*\.[a-z0-9])"
+            r"(?!\.(?!(?:crt|cer|csr|key|pem|pub|conf)\b)[a-z0-9])",
             re.IGNORECASE,
         ),
         message="local network TLD detected; use example.internal instead",

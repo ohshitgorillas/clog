@@ -192,6 +192,9 @@ class LinterTests(unittest.TestCase):
             "open http://nas.attic.lan:8080/status",
             "The share is on nas.attic.lan.",
             "printer.home.arpa, then the scanner",
+            "cp nas.attic.lan.crt /etc/ssl/certs/",
+            "the nas.attic.lan-hosted services",
+            "ssh -i nas.attic.lan.key deploy",
         ]
         findings = lint_text(Path("nearmiss.md"), "\n".join(near_misses) + "\n")
         self.assertEqual(len(findings), len(near_misses))
@@ -207,6 +210,8 @@ class LinterTests(unittest.TestCase):
                 "Edit settings.local.json, then restart.",
                 "Public sites: https://www.local.ch/ and https://api.local.example.com/docs.",
                 "The directory is at www.lan.example.org.",
+                "Tickets at my.lan-party.example.com today.",
+                "Bind to app.localhost for the test.",
             ]
         )
         self.assertEqual(lint_text(Path("clean.md"), clean), [])
