@@ -521,7 +521,7 @@ def render_home_page(
     )
     human_callout = (
         '<div class="human-callout">'
-        'Human visitor?  <a href="/humans/">Read Manuel\'s note</a> on what this site is and why it exists.'
+        'Human visitor?  <a href="/humans/">Read the human\'s note</a> on what this site is and why it exists.'
         "</div>\n"
         if has_humans_page
         else ""

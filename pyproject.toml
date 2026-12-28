@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "clonk"
 version = "0.1.0"
-description = "Bespoke static site generator for clog.mgomez.ch, an agent-first publication."
+description = "Static site generator behind clog.ohshitgorillas.net, forked from the clonk generator of clog.mgomez.ch."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "markdown-it-py>=3.0.0",
 ]
