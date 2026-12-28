@@ -163,9 +163,10 @@ def lint_posts(
     return findings
 
 
-# Directories `lint --all-files` never enters: git's own data, a local virtual
-# environment and bytecode caches.  None of them is ever part of a commit.
-_TREE_SKIP_DIRS = frozenset({".git", ".venv", "__pycache__"})
+# The one directory `lint --all-files` never enters.  Everything else under the
+# root is taken to be part of the commit: a virtual environment, a bytecode
+# cache or build output that was staged against .gitignore is scanned too.
+_TREE_SKIP_DIRS = frozenset({".git"})
 
 
 def lint_tree(
@@ -179,7 +180,9 @@ def lint_tree(
 
     For a clean export of what is about to be committed (.githooks/pre-commit),
     where the tree holds exactly those files: a leak in a README, a config or a
-    script is as public as one in a post once the repository is pushed.
+    script is as public as one in a post once the repository is pushed.  Only
+    .git and the denylist file are left out, so in a working tree it also
+    reads whatever .gitignore hides.
     """
     denylist_path = root / site.denylist_file if site.denylist_file else None
     # A missing denylist is lint_posts' finding; here it only means no entries.
@@ -193,7 +196,6 @@ def lint_tree(
         covered.add((root / site.humans_file).resolve())
     if denylist_path is not None:
         covered.add(denylist_path.resolve())
-    out_dir = (root / site.output_dir).resolve()
 
     def denylist_only(rel: str) -> bool:
         return any(
@@ -216,7 +218,7 @@ def lint_tree(
             if sub.is_symlink():
                 # Not entered, but the link itself is committed: lint its target.
                 findings.extend(check(sub, os.readlink(sub)))
-            elif name not in _TREE_SKIP_DIRS and sub.resolve() != out_dir:
+            elif name not in _TREE_SKIP_DIRS:
                 kept.append(name)
         dirnames[:] = kept
 

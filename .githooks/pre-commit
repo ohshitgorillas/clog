@@ -19,11 +19,18 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/clog-precommit.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
 git checkout-index --all --prefix="$tmp/"
+if [ -e "$tmp/.clonk-denylist.local" ]; then
+  echo "pre-commit: .clonk-denylist.local is staged; it must never be committed." >&2
+  exit 1
+fi
 if [ -f "$root/.clonk-denylist.local" ]; then
   cp "$root/.clonk-denylist.local" "$tmp/"
 fi
 
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+# No bytecode caches: the lint reads every file in the export, and the export
+# should hold nothing but what is being committed.
+export PYTHONDONTWRITEBYTECODE=1
 cd "$tmp"
 
 if ! "$py" -m clonk lint --all-files; then

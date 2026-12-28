@@ -17,8 +17,9 @@ The site is built with **clonk**, the static site generator written for [`clog.m
 # Lint all posts (including drafts) for schema validity and privacy leaks
 python3 -m clonk lint
 
-# The same, plus every other file under the root (what the pre-commit hook runs
-# on an export of the staged snapshot)
+# The same, plus every other file under the root except .git and the denylist.
+# The pre-commit hook runs it on an export of the staged snapshot; in a working
+# tree it also reads .venv/ and dist/
 python3 -m clonk lint --all-files
 
 # Build production site into dist/ (excludes draft: true posts)

@@ -529,11 +529,19 @@ class BuildTests(unittest.TestCase):
             self.assertIn("real-home-path", err)
             (root / "link").unlink()
 
-            # Build output, the virtual environment and the denylist itself are not scanned.
-            build_site(root, include_drafts=False)
-            (root / ".venv").mkdir()
-            (root / ".venv" / "x.txt").write_text("10.1.2.3\n", encoding="utf-8")
+            # Only git's own data and the denylist itself are left out.
+            (root / ".git").mkdir()
+            (root / ".git" / "config").write_text("url = 10.1.2.3\n", encoding="utf-8")
             self.assertEqual(lint(td), (0, ""))
+
+            # Anything else is taken to be part of the commit, whatever .gitignore says.
+            for rel in (".venv/x.txt", "pkg/__pycache__/notes.txt", "dist/extra.txt"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("10.1.2.3\n", encoding="utf-8")
+                code, err = lint(td)
+                self.assertEqual(code, 1, rel)
+                self.assertIn(rel, err)
+                (root / rel).unlink()
 
     def test_missing_denylist_fails_closed_unless_explicitly_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
