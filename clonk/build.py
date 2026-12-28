@@ -64,6 +64,23 @@ def _str_tuple(raw: dict, key: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _remove_previous_build(out_dir: Path) -> None:
+    """Delete a previous build, its marker last.
+
+    A deletion cut off partway then leaves a directory that still carries the
+    marker, which the next build recognizes and replaces.
+    """
+    for child in out_dir.iterdir():
+        if child.name == BUILD_MARKER:
+            continue
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    (out_dir / BUILD_MARKER).unlink(missing_ok=True)
+    out_dir.rmdir()
+
+
 def load_all_posts(root: Path, site: SiteConfig) -> list[Post]:
     posts_dir = root / site.posts_dir
     if not posts_dir.exists():
@@ -534,7 +551,7 @@ def build_site(
     out_dir = output_override if output_override is not None else (root / site.output_dir)
     _check_output_dir(root, out_dir)
     if out_dir.exists():
-        shutil.rmtree(out_dir)
+        _remove_previous_build(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     # First write, so an interrupted build is still recognized and replaced.
     (out_dir / BUILD_MARKER).write_text(

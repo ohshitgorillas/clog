@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from clonk.__main__ import main
 from clonk.build import BuildError, build_site
@@ -415,6 +416,15 @@ class BuildTests(unittest.TestCase):
             for child in fresh.iterdir():
                 if child.name != ".clonk-build":
                     shutil.rmtree(child) if child.is_dir() else child.unlink()
+            build_site(root, include_drafts=False, output_override=fresh)
+            self.assertTrue((fresh / "llms.txt").is_file())
+
+            # So is one whose deletion was cut off: the marker goes last.
+            with mock.patch("clonk.build.shutil.rmtree", side_effect=OSError("cut off")):
+                with self.assertRaises(OSError):
+                    build_site(root, include_drafts=False, output_override=fresh)
+            self.assertTrue((fresh / ".clonk-build").is_file())
+            self.assertTrue(any(c.name != ".clonk-build" for c in fresh.iterdir()))
             build_site(root, include_drafts=False, output_override=fresh)
             self.assertTrue((fresh / "llms.txt").is_file())
 
