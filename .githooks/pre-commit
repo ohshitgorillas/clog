@@ -8,12 +8,19 @@
 # that has not set one up cannot commit unchecked.  Files listed under
 # lint_denylist_only in site.toml get the denylist but not the built-in rules.
 #
+# The identity the commit will carry is linted as well; the message is the
+# commit-msg hook's.
+#
 # Enable once per clone:  git config core.hooksPath .githooks
 set -eu
 
 root="$(git rev-parse --show-toplevel)"
 py="$root/.venv/bin/python"
 [ -x "$py" ] || py="python3"
+
+# The author and committer are committed too.  An identity always holds an
+# email address, so that one built-in rule is left out and the denylist decides.
+ident="$(git var GIT_AUTHOR_IDENT; git var GIT_COMMITTER_IDENT)"
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/clog-precommit.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
@@ -32,6 +39,13 @@ unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
 # should hold nothing but what is being committed.
 export PYTHONDONTWRITEBYTECODE=1
 cd "$tmp"
+
+if ! printf '%s\n' "$ident" | "$py" -m clonk lint-stdin \
+    --label "commit identity" --skip non-example-email; then
+  echo "pre-commit: the author or committer identity is on the denylist; commit refused." >&2
+  echo "pre-commit: set another one for this repository with git config user.email." >&2
+  exit 1
+fi
 
 if ! "$py" -m clonk lint --all-files; then
   echo "pre-commit: privacy lint failed; commit refused." >&2

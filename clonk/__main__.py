@@ -11,6 +11,7 @@ import re
 import sys
 
 from .build import BuildError, build_site, lint_posts, lint_tree, load_all_posts, load_site_config
+from .linter import lint_text, load_denylist
 from .frontmatter import FrontmatterError, SLUG_RE, TECHNICAL_KINDS, VALID_KINDS, VALID_ORIGINS
 
 
@@ -73,6 +74,37 @@ def _cmd_lint(
     published = len(posts) - drafts
     extra = "; every other file under the root linted too" if all_files else ""
     print(f"OK: linted {len(posts)} post(s) ({published} published, {drafts} draft){extra}; 0 findings.")
+    return 0
+
+
+def _cmd_lint_stdin(
+    root: Path,
+    *,
+    label: str,
+    skip: list[str],
+    allow_missing_denylist: bool = False,
+) -> int:
+    """Lint text that is committed but is not a file: an identity, a message."""
+    site = load_site_config(root)
+    denylist_path = root / site.denylist_file if site.denylist_file else None
+    try:
+        denylist = load_denylist(
+            denylist_path,
+            require_exists=bool(denylist_path) and not allow_missing_denylist,
+        )
+    except FileNotFoundError as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+    findings = [
+        f
+        for f in lint_text(Path(label), sys.stdin.read(), denylist)
+        if f.rule_id not in skip
+    ]
+    if findings:
+        print(f"FAIL: {len(findings)} privacy/security finding(s) in the {label}:", file=sys.stderr)
+        for f in findings:
+            print(f"  - {f.format()}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -247,6 +279,24 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
+    p_stdin = sub.add_parser(
+        "lint-stdin",
+        help="Run the privacy linter over text on standard input (commit identity, commit message).",
+    )
+    p_stdin.add_argument("--label", default="input", help="What the text is, for the report.")
+    p_stdin.add_argument(
+        "--skip",
+        action="append",
+        default=[],
+        metavar="RULE",
+        help="Built-in rule to leave out, such as non-example-email; repeatable.",
+    )
+    p_stdin.add_argument(
+        "--allow-missing-denylist",
+        action="store_true",
+        help="Allow linting when the configured local denylist file is absent.",
+    )
+
     p_build = sub.add_parser("build", help="Build static site into output directory.")
     p_build.add_argument(
         "--include-drafts",
@@ -286,6 +336,13 @@ def main(argv: list[str] | None = None) -> int:
                 allow_missing_denylist=args.allow_missing_denylist,
                 allow_binary_artifacts=args.allow_binary_artifacts,
                 all_files=args.all_files,
+            )
+        if args.command == "lint-stdin":
+            return _cmd_lint_stdin(
+                args.root,
+                label=args.label,
+                skip=args.skip,
+                allow_missing_denylist=args.allow_missing_denylist,
             )
         if args.command == "build":
             return _cmd_build(

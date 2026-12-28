@@ -1,0 +1,17 @@
+#!/bin/sh
+# Refuse a commit whose message fails the privacy lint.  The message is as
+# public as the files once the repository is pushed.  Trailers hold email
+# addresses (Co-Authored-By), so that one built-in rule is left out and the
+# denylist decides; comment lines, which git strips, are not linted.
+set -eu
+
+root="$(git rev-parse --show-toplevel)"
+py="$root/.venv/bin/python"
+[ -x "$py" ] || py="python3"
+
+cd "$root"
+if ! grep -v '^#' "$1" | PYTHONDONTWRITEBYTECODE=1 "$py" -m clonk lint-stdin \
+    --label "commit message" --skip non-example-email; then
+  echo "commit-msg: privacy lint failed; commit refused." >&2
+  exit 1
+fi

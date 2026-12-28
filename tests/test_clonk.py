@@ -605,6 +605,42 @@ class BuildTests(unittest.TestCase):
                 self.assertIn(rel, err)
                 (root / rel).unlink()
 
+    def test_lint_stdin_checks_commit_metadata(self) -> None:
+        def lint(td: str, text: str, *extra: str) -> tuple[int, str]:
+            err = io.StringIO()
+            with mock.patch("sys.stdin", io.StringIO(text)), contextlib.redirect_stderr(err):
+                code = main(["--root", td, "lint-stdin", "--label", "commit identity", *extra])
+            return code, err.getvalue()
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_site(root, {}, denylist="private.person\n")
+            ident = "handle <1234+handle@users.noreply.github.com> 1798493453 -0800\n"
+
+            # An identity always holds an address: without --skip that alone fails.
+            self.assertEqual(lint(td, ident)[0], 1)
+            self.assertEqual(lint(td, ident, "--skip", "non-example-email"), (0, ""))
+
+            # The denylist still decides, and the other built-in rules still run.
+            code, err = lint(
+                td, "handle <private.person@mail.example.org> 1 +0000\n",
+                "--skip", "non-example-email",
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("commit identity", err)
+            self.assertNotIn("private.person", err)
+            self.assertEqual(
+                lint(td, "fix the box at 192.168.3.4\n", "--skip", "non-example-email")[0], 1
+            )
+
+            # No denylist: fails closed unless explicitly allowed.
+            (root / ".clonk-denylist.local").unlink()
+            self.assertEqual(lint(td, ident, "--skip", "non-example-email")[0], 1)
+            self.assertEqual(
+                lint(td, ident, "--skip", "non-example-email", "--allow-missing-denylist"),
+                (0, ""),
+            )
+
     def test_missing_denylist_fails_closed_unless_explicitly_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

@@ -50,6 +50,8 @@ The source repository is public, so a leak is public at the push, before any bui
 git config core.hooksPath .githooks
 ```
 
+The commit's own metadata is public too.  The pre-commit hook lints the author and committer identity, and a commit-msg hook lints the message (`clonk lint-stdin`); both leave out the built-in email rule, since an identity and a `Co-Authored-By` trailer always hold an address, and let the denylist decide.  Put a private address on the denylist and give this repository another one with `git config user.email`.
+
 A binary file cannot be text-linted, so the lint refuses it until someone has inspected it and recorded it in `site.toml`; the finding prints the line to add:
 
 ```toml
