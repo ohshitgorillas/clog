@@ -118,7 +118,10 @@ BUILTIN_RULES: tuple[_RegexRule, ...] = (
     _RegexRule(
         rule_id="internal-tld",
         pattern=re.compile(
-            r"(?<![./\w-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:local|lan|home\.arpa)\b",
+            # A host starts after a non-name character, or right after a URL
+            # scheme ("http://nas.attic.lan"), which the first branch alone misses.
+            r"(?:(?<![./\w-])|(?<=://))"
+            r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:local|lan|home\.arpa)\b",
             re.IGNORECASE,
         ),
         message="local network TLD detected; use example.internal instead",

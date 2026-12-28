@@ -11,7 +11,7 @@ import re
 import sys
 
 from .build import BuildError, build_site, lint_posts, load_all_posts, load_site_config
-from .frontmatter import FrontmatterError, TECHNICAL_KINDS, VALID_KINDS, VALID_ORIGINS
+from .frontmatter import FrontmatterError, SLUG_RE, TECHNICAL_KINDS, VALID_KINDS, VALID_ORIGINS
 
 
 class _MarkdownAwareHandler(http.server.SimpleHTTPRequestHandler):
@@ -133,6 +133,12 @@ def _cmd_new(
 ) -> int:
     site = load_site_config(root)
     final_slug = slug or _slugify(title)
+    if not SLUG_RE.match(final_slug):
+        print(
+            f"ERROR: slug {final_slug!r} must match {SLUG_RE.pattern}",
+            file=sys.stderr,
+        )
+        return 1
     if bundle:
         target = root / site.posts_dir / final_slug / "index.md"
     else:

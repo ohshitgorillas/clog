@@ -107,6 +107,15 @@ class FrontmatterTests(unittest.TestCase):
                     with self.assertRaises(FrontmatterError):
                         parse_post(p)
 
+    def test_rejects_tags_that_are_not_one_path_segment(self) -> None:
+        for bad in ("../../escape", "a/b", "..", "back\\\\slash"):
+            text = SAMPLE_POST.replace("tags: [Testing, Example]", f'tags: ["{bad}"]')
+            with tempfile.TemporaryDirectory() as td:
+                path = Path(td) / "sample-pattern.md"
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaises(FrontmatterError, msg=bad):
+                    parse_post(path)
+
     def test_defaults_draft_to_true(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "no-draft.md"
@@ -178,6 +187,7 @@ class LinterTests(unittest.TestCase):
             "-v /home/zelda:/data",
             "The host is 10.1.2.3.",
             "ssh nas.attic.lan",
+            "open http://nas.attic.lan:8080/status",
         ]
         findings = lint_text(Path("nearmiss.md"), "\n".join(near_misses) + "\n")
         self.assertEqual(len(findings), len(near_misses))
@@ -189,6 +199,7 @@ class LinterTests(unittest.TestCase):
                 "Keep secrets out of .env.local and .clonk-denylist.local.",
                 "Legacy init script /etc/rc.local is unused.",
                 "OID 10.1.2.3.4 is not an IPv4 address.",
+                "See https://example.com/docs/settings.local.json for the schema.",
             ]
         )
         self.assertEqual(lint_text(Path("clean.md"), clean), [])
@@ -358,6 +369,63 @@ class BuildTests(unittest.TestCase):
                     "Note: footnote text.",
                     (dist / feed_name).read_text(encoding="utf-8"),
                 )
+
+    def test_build_refuses_to_delete_anything_but_a_previous_build(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            # Nested, so the "contains the root" case names a directory this test owns.
+            root = Path(td) / "site"
+            root.mkdir()
+            _write_site(root, {"sample-pattern.md": SAMPLE_POST})
+
+            # The site root, and a directory that contains it.
+            for target in (root, root.parent):
+                with self.assertRaises(BuildError):
+                    build_site(root, include_drafts=False, output_override=target)
+            self.assertTrue((root / "site.toml").is_file())
+
+            # A non-empty directory that no build wrote.
+            other = root / "keep"
+            other.mkdir()
+            (other / "notes.txt").write_text("mine", encoding="utf-8")
+            with self.assertRaises(BuildError):
+                build_site(root, include_drafts=False, output_override=other)
+            self.assertEqual((other / "notes.txt").read_text(encoding="utf-8"), "mine")
+
+            # An empty directory, and then its own previous build, are fine.
+            fresh = root / "out"
+            fresh.mkdir()
+            build_site(root, include_drafts=False, output_override=fresh)
+            (fresh / "stale.html").write_text("old", encoding="utf-8")
+            build_site(root, include_drafts=False, output_override=fresh)
+            self.assertFalse((fresh / "stale.html").exists())
+
+    def test_humans_note_passes_the_same_privacy_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_site(root, {"sample-pattern.md": SAMPLE_POST}, denylist="attic-box\n")
+            (root / "humans.md").write_text(
+                "Hello.  My machine is called attic-box.\n", encoding="utf-8"
+            )
+            with self.assertRaises(BuildError):
+                build_site(root, include_drafts=False)
+            self.assertFalse((root / "dist").exists())
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["--root", td, "lint"]), 1)
+
+            (root / "humans.md").write_text("Hello.\n", encoding="utf-8")
+            self.assertEqual(build_site(root, include_drafts=False).published_count, 1)
+
+    def test_new_rejects_a_slug_that_is_not_url_safe(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_site(root, {})
+            for bad in ("../escape", "a/b", "Has Space"):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(
+                        main(["--root", td, "new", "A title", "--slug", bad]), 1, bad
+                    )
+            self.assertEqual(list((root / "posts").iterdir()), [])
+            self.assertFalse((root / "escape.md").exists())
 
     def test_missing_denylist_fails_closed_unless_explicitly_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as td:

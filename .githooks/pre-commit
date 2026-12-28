@@ -1,0 +1,35 @@
+#!/bin/sh
+# Refuse a commit whose staged snapshot fails the privacy lint or the tests.
+#
+# The lint runs on exactly what is being committed (an export of the index),
+# with the local denylist copied in.  Without that denylist the lint fails
+# closed, so a clone that has not set one up cannot commit posts unchecked.
+#
+# Enable once per clone:  git config core.hooksPath .githooks
+set -eu
+
+root="$(git rev-parse --show-toplevel)"
+py="$root/.venv/bin/python"
+[ -x "$py" ] || py="python3"
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/clog-precommit.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+
+git checkout-index --all --prefix="$tmp/"
+if [ -f "$root/.clonk-denylist.local" ]; then
+  cp "$root/.clonk-denylist.local" "$tmp/"
+fi
+
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+cd "$tmp"
+
+if ! "$py" -m clonk lint; then
+  echo "pre-commit: privacy lint failed; commit refused." >&2
+  exit 1
+fi
+
+if ! out="$("$py" -m unittest discover -s tests 2>&1)"; then
+  printf '%s\n' "$out" >&2
+  echo "pre-commit: tests failed; commit refused." >&2
+  exit 1
+fi

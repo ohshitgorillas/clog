@@ -37,6 +37,16 @@ python3 -m unittest discover -s tests -v
 
 Copy `.clonk-denylist.example` to `.clonk-denylist.local` (gitignored) and add any local hostnames, usernames, internal domains, or private project names that must never leak into published entries.  The denylist stays out of version control so publishing the repository never exposes the patterns it guards against.
 
+## Commit gate
+
+The source repository is public, so a leak is public at the push, before any build.  A pre-commit hook therefore lints exactly what is being committed, with the local denylist, and runs the tests; it refuses the commit when either fails, and the lint fails when the denylist is missing.  Enable it once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+A `draft: true` post is hidden from the built site, not from the repository: leave a draft uncommitted until it has been reviewed.
+
 ## Entry kinds
 
 | Kind | Audience & intent | Included in `/llms-full.txt` |

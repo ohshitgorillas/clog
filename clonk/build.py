@@ -127,7 +127,33 @@ def lint_posts(
                         artifact.rel_path,
                     )
                 )
+
+    # The human note is published verbatim, so it passes the same gate.
+    humans_path = root / site.humans_file if site.humans_file else None
+    if humans_path is not None and humans_path.is_file():
+        findings.extend(
+            lint_text(humans_path, humans_path.read_text(encoding="utf-8"), denylist)
+        )
     return findings
+
+
+def _check_output_dir(root: Path, out_dir: Path) -> None:
+    """Refuse an output directory whose deletion would destroy anything but a build."""
+    resolved = out_dir.resolve()
+    root_resolved = root.resolve()
+    if resolved == root_resolved or resolved in root_resolved.parents:
+        raise BuildError(
+            f"output directory {out_dir} is the site root or contains it; refusing to delete it"
+        )
+    if not out_dir.exists():
+        return
+    if not out_dir.is_dir():
+        raise BuildError(f"output path {out_dir} exists and is not a directory")
+    if any(out_dir.iterdir()) and not (out_dir / "llms.txt").is_file():
+        raise BuildError(
+            f"output directory {out_dir} is not empty and is not a previous build "
+            "(no llms.txt); refusing to delete it"
+        )
 
 
 def _render_llms_txt(site: SiteConfig, posts: list[Post]) -> str:
@@ -408,6 +434,7 @@ def build_site(
         raise BuildError(f"privacy/security linter blocked build ({len(findings)} finding(s)):\n{details}")
 
     out_dir = output_override if output_override is not None else (root / site.output_dir)
+    _check_output_dir(root, out_dir)
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

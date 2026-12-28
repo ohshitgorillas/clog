@@ -413,6 +413,12 @@ def parse_post(path: Path, *, bundle_dir: Path | None = None) -> Post:
         raise FrontmatterError(f"{path}: 'tldr' is required and must be a non-empty string")
 
     tags = _validate_str_list(meta.get("tags"), "tags", path, lowercase=True)
+    for tag in tags:
+        # A tag becomes the directory /tags/<tag>/ in the build output.
+        if "/" in tag or "\\" in tag or tag in {".", ".."}:
+            raise FrontmatterError(
+                f"{path}: tag {tag!r} cannot be used as a path segment"
+            )
     stack = _validate_str_list(meta.get("stack"), "stack", path, lowercase=False)
     repos = _validate_urls(meta.get("repos"), "repos", path)
     artifacts = _discover_artifacts(bundle_dir)
