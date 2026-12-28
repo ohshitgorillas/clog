@@ -121,7 +121,10 @@ BUILTIN_RULES: tuple[_RegexRule, ...] = (
             # A host starts after a non-name character, or right after a URL
             # scheme ("http://nas.attic.lan"), which the first branch alone misses.
             r"(?:(?<![./\w-])|(?<=://))"
-            r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:local|lan|home\.arpa)\b",
+            # The TLD has to end the hostname: "www.local.ch" and
+            # "settings.local.json" are not local hosts, "nas.attic.lan." is.
+            r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:local|lan|home\.arpa)"
+            r"(?![\w-]|\.[a-z0-9])",
             re.IGNORECASE,
         ),
         message="local network TLD detected; use example.internal instead",

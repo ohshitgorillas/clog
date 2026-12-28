@@ -188,6 +188,8 @@ class LinterTests(unittest.TestCase):
             "The host is 10.1.2.3.",
             "ssh nas.attic.lan",
             "open http://nas.attic.lan:8080/status",
+            "The share is on nas.attic.lan.",
+            "printer.home.arpa, then the scanner",
         ]
         findings = lint_text(Path("nearmiss.md"), "\n".join(near_misses) + "\n")
         self.assertEqual(len(findings), len(near_misses))
@@ -200,6 +202,9 @@ class LinterTests(unittest.TestCase):
                 "Legacy init script /etc/rc.local is unused.",
                 "OID 10.1.2.3.4 is not an IPv4 address.",
                 "See https://example.com/docs/settings.local.json for the schema.",
+                "Edit settings.local.json, then restart.",
+                "Public sites: https://www.local.ch/ and https://api.local.example.com/docs.",
+                "The directory is at www.lan.example.org.",
             ]
         )
         self.assertEqual(lint_text(Path("clean.md"), clean), [])
