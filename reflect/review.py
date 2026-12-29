@@ -7,7 +7,6 @@ from typing import Any
 
 from clonk.frontmatter import Post
 
-from . import ReflectError
 from .draft import one_line
 from .model import Ask, answer_schema, untrusted
 
@@ -54,15 +53,11 @@ class Review:
 def review_draft(
     ask: Ask, post: Post, repos: list[str], excerpts: list[dict[str, Any]] | None
 ) -> Review:
-    """Ask for a verdict.  Anything but a clear PASS, a broken session included, is a fail."""
+    """Ask for a verdict.  Any answer but a clear PASS is a fail; no answer raises."""
     parts = [untrusted("public_repositories", repos), untrusted("untrusted_draft", post.raw_text)]
     if excerpts is not None:
         parts.append(untrusted("untrusted_excerpts", excerpts))
-    try:
-        answer, model = ask(SYSTEM_PROMPT, "\n\n".join(parts), SCHEMA)
-    except ReflectError as exc:
-        reason = f"the review did not finish: {one_line(str(exc))}"
-        return Review(False, (reason[:MAX_REASON_CHARS],), "")
+    answer, model = ask(SYSTEM_PROMPT, "\n\n".join(parts), SCHEMA)
     given = answer.get("reasons")
     reasons = [
         one_line(reason)[:MAX_REASON_CHARS]

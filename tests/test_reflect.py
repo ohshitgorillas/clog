@@ -686,9 +686,9 @@ class RunTests(RunCase):
             ({"mcp_servers": None}, "MCP"),
             ({"subtype": "other"}, "no init"),
         ):
-            for step in (0, 1):
+            for step in (0, 1, 2):
                 with self.subTest(init=init, step=step):
-                    answers: list = [CANDIDATE, DRAFT]
+                    answers: list = [CANDIDATE, DRAFT, PASS]
                     self.runner.sessions = [
                         stream(answer, init=init if number == step else None)
                         for number, answer in enumerate(answers)
@@ -705,10 +705,13 @@ class RunTests(RunCase):
             (subprocess.TimeoutExpired(["claude", "SECRET PROMPT"], 600), "timed out"),
             (FileNotFoundError(2, "No such file or directory"), "cannot start claude"),
         ):
-            with self.subTest(message=message):
-                self.runner.sessions = [output]
-                self.assert_failed_clean(message)
-                self.assertNotIn("SECRET PROMPT", self.log()[-1])
+            for before in ([], [stream(CANDIDATE)], [stream(CANDIDATE), stream(DRAFT)]):
+                with self.subTest(message=message, step=len(before)):
+                    self.runner.sessions = [*before, output]
+                    self.assert_failed_clean(message)
+                    self.assertNotIn("SECRET PROMPT", self.log()[-1])
+        # The same material goes through all three steps again.
+        self.assertTrue(self.draft().exists())
 
     def test_unusable_gh_fails_the_run(self) -> None:
         fake = self.runner
@@ -862,8 +865,6 @@ class RunTests(RunCase):
             (stream({"verdict": "FAIL", "reasons": []}), "  - the reviewer gave no reason\n"),
             (stream({"verdict": "pass", "reasons": ["fine"]}), "  - fine\n"),
             (stream({"reasons": "PASS"}), "  - the reviewer gave no reason\n"),
-            (stream(PASS, init={"tools": ["Bash"]}), "did not finish: .*tools"),
-            (stream(None, result={"is_error": True, "result": "overloaded"}), "overloaded"),
         ):
             with self.subTest(shown=shown):
                 for path in (self.state_dir / "state.json", *self.new_posts(), *self.delivered()):
@@ -1202,6 +1203,22 @@ class SubmitTests(PublishCase):
                 self.assertEqual(status, 1)
                 self.assertIn(shown, output)
         self.assertEqual((self.runner.pushed, self.new_posts()), ([], []))
+
+    def test_broken_reviewer_changes_nothing(self) -> None:
+        for output, message in (
+            (stream(None, result={"is_error": True, "result": "overloaded"}), "overloaded"),
+            (stream(PASS, init={"tools": ["Bash"]}), "started with tools"),
+            (stream(None), "no structured answer"),
+            (subprocess.TimeoutExpired("claude", 600), "timed out"),
+        ):
+            with self.subTest(message=message):
+                self.runner.sessions = [output]
+                status, shown = self.run_main("submit", str(self.file))
+                self.assertEqual(status, 1)
+                self.assertRegex(shown, f"^ERROR: .*{message}")
+                self.assertEqual((self.new_posts(), load_waiting(self.state_dir)), ([], {}))
+                self.assertFalse((self.state_dir / "runs.log").exists())
+        self.assertEqual(self.runner.pushed, [])
 
     def test_only_a_draft_is_taken(self) -> None:
         for draft in ("draft: false", "drafty: true"):
