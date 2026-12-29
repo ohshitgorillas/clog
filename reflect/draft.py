@@ -120,7 +120,7 @@ def request_draft(ask: Ask, config: Config, candidate: Candidate) -> tuple[dict[
         if any(abs(item.seq - center) <= CONTEXT_SEQS for center in centers)
     ]
     facts = {
-        "repository": candidate.session.repo,
+        "repository": candidate.event.item.repo,
         "session_id": candidate.session.session_id,
         "working_title": candidate.working_title,
         "event": described(candidate.event),
@@ -212,7 +212,7 @@ def deliver(
     header = f"""# Review: {post.title}
 
 - Machine: {socket.gethostname()}
-- Repository: {candidate.session.repo} (public)
+- Repository: {candidate.event.item.repo} (public)
 - Session: {one_line(candidate.session.session_id)}
 - Privacy check: {check}
 - Draft: {post.source_path}

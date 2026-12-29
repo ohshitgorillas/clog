@@ -2,15 +2,15 @@
 
 Note [Eligibility before excerpts]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A transcript is first read for its working folder only.  Its messages are
-collected for a prompt after that folder has proved to be a public GitHub
+A session can move between folders, so every record is judged by its own.  Its
+message is looked at only after that folder has proved to be in a public GitHub
 repository of a configured owner.  Every doubt (no folder, no remote, a failed
 lookup) means "not public".
 """
 
 from __future__ import annotations
 
-from collections import Counter, deque
+from collections import deque
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
@@ -29,6 +29,7 @@ HARNESS_PREFIXES = ("<local-command-", "<command-", "<system-reminder", "<task-n
 class Item:
     session_id: str
     seq: int
+    repo: str
     role: str
     text: str
     timestamp: str
@@ -38,7 +39,6 @@ class Item:
 class Session:
     path: Path
     session_id: str
-    repo: str
     items: tuple[Item, ...]
     size: int
     lines: int
@@ -85,13 +85,6 @@ def _records(path: Path, start: int, stop: int) -> Iterator[dict[str, Any]]:
                 yield record
 
 
-def _working_folder(path: Path, lines: int) -> str | None:
-    folders = Counter(
-        record["cwd"] for record in _records(path, 0, lines) if isinstance(record.get("cwd"), str)
-    )
-    return folders.most_common(1)[0][0] if folders else None
-
-
 def _result_text(content: Any) -> str:
     if isinstance(content, list):
         return "\n".join(
@@ -125,41 +118,18 @@ def _texts(record: dict[str, Any]) -> Iterator[tuple[str, str]]:
             yield "tool_error", _result_text(block.get("content"))
 
 
-def _excerpt(
-    path: Path, session_id: str, start: int, stop: int, config: Config
-) -> tuple[tuple[Item, ...], int]:
-    """Return the most recent items that fit the session cap, and their size."""
-    kept: deque[tuple[Item, int]] = deque()
-    total = 0
-    seq = 0
-    for record in _records(path, start, stop):
-        timestamp = record.get("timestamp")
-        for role, text in _texts(record):
-            if not text.strip():
-                continue
-            item = Item(
-                session_id=session_id,
-                seq=seq,
-                role=role,
-                text=clean_text(text[: config.max_item_chars]),
-                timestamp=clean_text(timestamp) if isinstance(timestamp, str) else "",
-            )
-            seq += 1
-            kept.append((item, item_size(item)))
-            total += kept[-1][1]
-            while total > config.max_session_bytes:
-                total -= kept.popleft()[1]
-    return tuple(item for item, _ in kept), total
-
-
 class _Repositories:
-    """Answers whether a folder is an eligible repository, asking once per repository."""
+    """Answers whether a folder is in an eligible repository.
+
+    Each folder is looked up once per run, and each repository's visibility too.
+    """
 
     def __init__(self, config: Config, runner: Runner, include_clog: bool) -> None:
         self._config = config
         self._runner = runner
         self._include_clog = include_clog
         self._public: dict[str, bool] = {}
+        self._folders: dict[str, str | None] = {}
 
     def _output(self, args: list[str]) -> str | None:
         try:
@@ -181,10 +151,17 @@ class _Repositories:
             self._public[key] = isinstance(data, dict) and data.get("visibility") == "PUBLIC"
         return self._public[key]
 
-    def eligible(self, folder: str | None) -> str | None:
-        """Return "owner/name" when the folder's sessions may be read, else None."""
+    def eligible(self, folder: Any) -> str | None:
+        """Return "owner/name" when records made in the folder may be read, else None."""
+        if not isinstance(folder, str):
+            return None
+        if folder not in self._folders:
+            self._folders[folder] = self._look_up(folder)
+        return self._folders[folder]
+
+    def _look_up(self, folder: str) -> str | None:
         # A NUL would make the path unusable; is_absolute() rules out "" and "-x".
-        if not folder or "\0" in folder or not Path(folder).is_absolute():
+        if "\0" in folder or not Path(folder).is_absolute():
             return None
         try:
             if not Path(folder).is_dir():
@@ -199,6 +176,40 @@ class _Repositories:
         if repo.lower() == self._config.clog_repo and not self._include_clog:
             return None
         return repo if self._is_public(repo) else None
+
+
+def _excerpt(
+    path: Path, start: int, stop: int, config: Config, repositories: _Repositories
+) -> tuple[tuple[Item, ...], int, bool]:
+    """Return the latest items that fit the session cap, their size, and
+    whether any record was eligible at all."""
+    kept: deque[tuple[Item, int]] = deque()
+    total = 0
+    seq = 0
+    any_eligible = False
+    for record in _records(path, start, stop):
+        repo = repositories.eligible(record.get("cwd"))
+        if repo is None:
+            continue
+        any_eligible = True
+        timestamp = record.get("timestamp")
+        for role, text in _texts(record):
+            if not text.strip():
+                continue
+            item = Item(
+                session_id=path.stem,
+                seq=seq,
+                repo=repo,
+                role=role,
+                text=clean_text(text[: config.max_item_chars]),
+                timestamp=clean_text(timestamp) if isinstance(timestamp, str) else "",
+            )
+            seq += 1
+            kept.append((item, item_size(item)))
+            total += kept[-1][1]
+            while total > config.max_session_bytes:
+                total -= kept.popleft()[1]
+    return tuple(item for item, _ in kept), total, any_eligible
 
 
 def collect(
@@ -236,13 +247,10 @@ def collect(
         start = after.get(key, 0)
         if lines <= start:
             continue
-        repo = repositories.eligible(_working_folder(path, lines))
-        if repo is None:
-            continue
-        items, size = _excerpt(path, path.stem, start, lines, config)
+        items, size, any_eligible = _excerpt(path, start, lines, config, repositories)
         if items:
-            found.append(Session(path, path.stem, repo, items, size, lines))
-        else:
+            found.append(Session(path, path.stem, items, size, lines))
+        elif any_eligible:
             after[key] = lines
 
     taken: list[Session] = []

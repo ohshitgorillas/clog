@@ -201,8 +201,9 @@ class EligibilityTests(ReflectCase):
     def test_public_repository_is_read(self) -> None:
         self.write("s1", self.widget, [user("hello")])
         (session,) = self.collect().taken
-        self.assertEqual(session.repo, f"{OWNER}/widget")
-        self.assertEqual([item.text for item in session.items], ["hello"])
+        self.assertEqual(
+            [(item.repo, item.text) for item in session.items], [(f"{OWNER}/widget", "hello")]
+        )
 
     def test_everything_else_yields_no_items(self) -> None:
         cases = {
@@ -240,16 +241,48 @@ class EligibilityTests(ReflectCase):
         self.write("s1", self.widget, [user("hello")])
         self.assertEqual(len(self.collect().taken), 1)
 
-    def test_most_common_folder_decides(self) -> None:
+    def test_each_record_is_judged_by_its_own_folder(self) -> None:
         private = self.add_repo("secret", "PRIVATE")
-        self.write("s1", private, [user("a"), user("b"), user("c", cwd=self.widget)])
-        self.assertEqual(self.collect().taken, ())
+        gadget = self.add_repo("gadget", "PUBLIC")
+        self.write(
+            "s1",
+            self.widget,
+            [
+                user("public one"),
+                user("private one", cwd=private),
+                assistant(text("private two"), cwd=private),
+                user("public two"),
+                user("public three", cwd=gadget),
+            ],
+        )
+        (session,) = self.collect().taken
+        self.assertEqual(
+            [(item.seq, item.repo, item.text) for item in session.items],
+            [
+                (0, f"{OWNER}/widget", "public one"),
+                (1, f"{OWNER}/widget", "public two"),
+                (2, f"{OWNER}/gadget", "public three"),
+            ],
+        )
 
-    def test_one_visibility_lookup_per_repository(self) -> None:
+    def test_record_without_a_folder_yields_nothing(self) -> None:
+        self.write("s1", self.widget, [user("placed"), user("a", cwd=None), user("b", cwd=3)])
+        path = self.transcripts / "project" / "s1.jsonl"
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(user("no cwd key")) + "\n")
+        os.utime(path, (NOW - 2 * HOUR, NOW - 2 * HOUR))
+        (session,) = self.collect().taken
+        self.assertEqual([item.text for item in session.items], ["placed"])
+
+    def test_one_lookup_per_folder_and_repository(self) -> None:
+        inner = Path(self.widget) / "src"
+        inner.mkdir()
+        self.runner.origins[str(inner)] = self.runner.origins[self.widget]
         for name in ("s1", "s2", "s3"):
-            self.write(name, self.widget, [user("hello")])
+            self.write(name, self.widget, [user("a"), user("b"), user("c", cwd=str(inner))])
         self.collect()
-        self.assertEqual(sum(args[0] == "gh" for args in self.runner.commands), 1)
+        programs = [args[0] for args in self.runner.commands]
+        self.assertEqual((programs.count("git"), programs.count("gh")), (2, 1))
 
     def test_quiet_window(self) -> None:
         self.write("s1", self.widget, [user("hello")], age=10 * 60)
@@ -311,8 +344,8 @@ class ExcerptTests(ReflectCase):
         path = self.write("s1", self.widget, [user("before"), user(None), user([None, 3])])
         with path.open("a", encoding="utf-8") as handle:
             handle.write("not json\n[]\n" + "[" * 100000 + "\n")
-            handle.write(json.dumps(user("a lone \ud800 surrogate")) + "\n")
-            handle.write(json.dumps(user("still being written")))
+            handle.write(json.dumps(user("a lone \ud800 surrogate", cwd=self.widget)) + "\n")
+            handle.write(json.dumps(user("still being written", cwd=self.widget)))
         os.utime(path, (NOW - 2 * HOUR, NOW - 2 * HOUR))
         sweep = self.collect()
         self.assertEqual(
@@ -621,6 +654,17 @@ class RunTests(ReflectCase):
         self.assertEqual(self.run_main()[0], 0)
         for number, seen in ((4, False), (5, True), (40, True), (41, False)):
             self.assertEqual(f'"filler number {number}"' in self.runner.prompts[1], seen, number)
+
+    def test_draft_names_the_repository_of_the_event(self) -> None:
+        gadget = self.add_repo("gadget", "PUBLIC")
+        self.write(
+            "s1",
+            self.widget,
+            [user("go"), assistant(text(WRONG), cwd=gadget), assistant(text(ERROR))],
+        )
+        self.draft()
+        self.assertIn(f'"repository": "{OWNER}/gadget"', self.runner.prompts[1])
+        self.assertIn(f"Repository: {OWNER}/gadget (public)", self.delivered()[0].read_text("utf-8"))
 
     def test_hostile_fields_are_made_safe(self) -> None:
         path = self.draft(
