@@ -116,6 +116,10 @@ class FakeRunner:
         if step == "clone":
             self.clone = Path(args[3])
             (self.clone / ".git").mkdir(parents=True)
+            # The program moves the finished clone to its place.
+            self.clone, made = self.clone.with_name("publish-clone"), self.clone
+            assert made.name == "publish-clone.new", made
+            return self._done(args, "")
         assert self.clone is not None
         posts = self.clone / "posts"
         if step == "rev-parse":
@@ -999,7 +1003,7 @@ class PublishTests(PublishCase):
         credit = "Drafted and reviewed by the unattended reflection sweep (claude-test-1)."
         self.assertEqual(self.steps(), self.PREPARE * 2 + self.commit_steps(credit))
         self.assertIn(
-            ["git", "clone", f"https://github.com/{OWNER}/clog.git", str(self.clone)],
+            ["git", "clone", f"https://github.com/{OWNER}/clog.git", f"{self.clone}.new"],
             self.runner.commands,
         )
         for key, value in (
@@ -1176,6 +1180,24 @@ class PublishTests(PublishCase):
         self.runner.git_results = {"rev-parse": ["fatal: not a git repository"]}
         self.assert_failed_clean("not a git repository")
         self.assertEqual(self.all_steps(), [["rev-parse", "--absolute-git-dir"]])
+
+    def test_clone_cut_off_by_a_kill_is_made_again(self) -> None:
+        unfinished = self.state_dir / "publish-clone.new"
+        (unfinished / ".git").mkdir(parents=True)
+        (unfinished / "half").write_text("", encoding="utf-8")
+        self.assertIn("published: ", self.sweep())
+        self.assertFalse(unfinished.exists())
+        self.assertTrue((self.clone / ".git" / MARKER).is_file())
+        self.assertFalse((self.clone / "half").exists())
+
+    def test_unfinished_clone_elsewhere_is_not_removed(self) -> None:
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "work.txt").write_text("mine", encoding="utf-8")
+        self.state_dir.mkdir()
+        (self.state_dir / "publish-clone.new").symlink_to(elsewhere)
+        self.assert_failed_clean("leads out of the state folder")
+        self.assertTrue((elsewhere / "work.txt").exists())
 
     def test_failed_clone_can_be_tried_again(self) -> None:
         self.runner.git_results = {"clone": ["no network"]}

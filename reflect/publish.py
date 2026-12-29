@@ -41,6 +41,7 @@ class PublishClone:
         self._runner = runner
         self.path = config.state_dir / "publish-clone"
         self._git_dir = self.path / ".git"
+        self._unfinished = config.state_dir / "publish-clone.new"
         self._posts = config.posts_dir.relative_to(config.root)
 
     def _run(self, options: list[str], step: str, *args: str, timeout: int = 60) -> str:
@@ -72,13 +73,21 @@ class PublishClone:
             raise ReflectError(f"git does not use {self.path} as its own repository; move it away")
 
     def _create(self, url: str) -> None:
-        try:
-            self._run([], "clone", url, str(self.path), timeout=NETWORK_SECONDS)
-            (self._git_dir / MARKER).write_text("made by reflect\n", encoding="utf-8")
-        except BaseException:
-            # Nothing was at this path a moment ago, so what is there now is ours.
-            shutil.rmtree(self.path, ignore_errors=True)
-            raise
+        """Clone beside the final path and move the finished clone there.
+
+        A clone that was cut off is then never mistaken for a finished one.
+        """
+        self._run([], "clone", url, str(self._unfinished), timeout=NETWORK_SECONDS)
+        (self._unfinished / ".git" / MARKER).write_text("made by reflect\n", encoding="utf-8")
+        self._unfinished.rename(self.path)
+
+    def _remove_unfinished(self) -> None:
+        """Remove what a killed run left of its clone; the run lock says nobody is at it."""
+        if not self._unfinished.exists() and not self._unfinished.is_symlink():
+            return
+        if self._unfinished.resolve() != self.path.parent.resolve() / self._unfinished.name:
+            raise ReflectError(f"{self._unfinished} leads out of the state folder; move it away")
+        shutil.rmtree(self._unfinished)
 
     def _configure(self, url: str) -> None:
         settings = {
@@ -98,6 +107,7 @@ class PublishClone:
     def prepare(self) -> Path:
         """Make the clone hold exactly origin/main; return its posts folder."""
         url = f"https://github.com/{self._config.clog_repo}.git"
+        self._remove_unfinished()
         if not self.path.exists() and not self.path.is_symlink():
             self._create(url)
         self._confirm()
