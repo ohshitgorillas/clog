@@ -89,12 +89,22 @@ def _removed_on_error() -> Iterator[list[Path]]:
         raise
 
 
-def _publish(config: Config, clone: PublishClone, tally: Tally, post: Post, entry: Waiting) -> bool:
-    """Publish a reviewed entry, or leave its draft waiting for the next run.
+def _set_waiting(config: Config, slug: str, entry: Waiting | None) -> None:
+    """Record that an entry waits to be published, or with None that it no longer does."""
+    waiting = load_waiting(config.state_dir)
+    waiting.pop(slug, None)
+    if entry is not None:
+        waiting[slug] = entry
+    save_waiting(config.state_dir, waiting)
 
+
+def _publish(config: Config, clone: PublishClone, tally: Tally, post: Post, entry: Waiting) -> None:
+    """Publish an entry that is recorded as waiting, or leave it so for the next run.
+
+    The record comes before the attempt and goes last, so that a run killed in
+    between leaves the entry to the next one, which sees whether it went live.
     After the last attempt it stays a draft that nothing tries to publish.
     """
-    waiting = load_waiting(config.state_dir)
     credit = (
         f"Reviewed by the reflection sweep's reviewer ({entry.model})."
         if entry.submitted
@@ -105,24 +115,22 @@ def _publish(config: Config, clone: PublishClone, tally: Tally, post: Post, entr
     if why is None:
         tally.outcomes.append(f"published: {post.slug}")
         status = f"published https://{config.site_host}/posts/{post.slug}/"
-        if waiting.pop(post.slug, None):
-            save_waiting(config.state_dir, waiting)
-        (config.drafts_dir / f"{post.slug}.md").unlink(missing_ok=True)
     elif entry.attempts >= MAX_PUBLISH_ATTEMPTS:
         tally.outcomes.append(f"gave up: {post.slug}: {why}")
         status = f"gave up publishing: {why}"
-        waiting.pop(post.slug, None)
-        save_waiting(config.state_dir, waiting)
     else:
         tally.outcomes.append(f"waiting: {post.slug}: {why}")
         status = f"waiting to publish: {why}"
-        save_waiting(config.state_dir, {**waiting, post.slug: entry})
+        _set_waiting(config, post.slug, entry)
     try:
         set_status(config, post.slug, post.date, status)
     except (OSError, ValueError) as exc:
         # The entry is where it is; a stale status line must not fail the run.
         print(f"reflect: cannot update the delivered copy: {exc}", file=sys.stderr)
-    return why is None
+    if why is None:
+        (config.drafts_dir / f"{post.slug}.md").unlink(missing_ok=True)
+    if why is None or entry.attempts >= MAX_PUBLISH_ATTEMPTS:
+        _set_waiting(config, post.slug, None)
 
 
 def _retry_waiting(config: Config, clone: PublishClone, tally: Tally) -> None:
@@ -137,9 +145,7 @@ def _retry_waiting(config: Config, clone: PublishClone, tally: Tally) -> None:
         except (OSError, ValueError):
             post = None
         if post is None or post.slug != slug or post.sha256 != entry.sha256:
-            left = load_waiting(config.state_dir)
-            del left[slug]
-            save_waiting(config.state_dir, left)
+            _set_waiting(config, slug, None)
             tally.outcomes.append(f"no longer waiting: {slug}: its draft is gone or has changed")
             continue
         _publish(config, clone, tally, post, entry)
@@ -174,8 +180,10 @@ def _propose(
     review = review_draft(ask, post, [candidate.event.item.repo], excerpt_window(candidate))
     deliver(config, candidate, post, findings, review, written)
     if config.publish and review.passed and not findings:
-        if _publish(config, clone, tally, post, Waiting(post.sha256, review.model, False)):
-            written.clear()  # Public now: a later error cannot take it back.
+        entry = Waiting(post.sha256, review.model, False)
+        _set_waiting(config, post.slug, entry)
+        written.clear()  # The record needs the draft, so a later error must not take it.
+        _publish(config, clone, tally, post, entry)
         return
     held_by = [f"privacy check: {count_findings(findings)}"] if findings else []
     if not review.passed:
@@ -230,17 +238,21 @@ def _submit(config: Config, runner: Runner, file: Path) -> int:
             raise ReflectError(f"an entry with the slug {post.slug} is already published")
         findings = privacy_findings(config, post)
         review = review_draft(_asker(config, runner, tally), post, list(post.repos), None)
-        published = False
         if findings or not review.passed:
             tally.outcomes.append(f"draft: {post.slug}")
         elif not config.publish:
             tally.outcomes.append(f"draft: {post.slug}: publishing is off")
         else:
-            # The retry reads this copy; the submitted file may be gone by then.
-            config.drafts_dir.mkdir(parents=True, exist_ok=True)
-            write_atomic(kept, post.raw_text)
             entry = Waiting(post.sha256, review.model, True)
-            published = _publish(config, clone, tally, post, entry)
+            with _removed_on_error() as written:
+                # The retry reads this copy; the submitted file may be gone by then.
+                config.drafts_dir.mkdir(parents=True, exist_ok=True)
+                if not kept.exists():
+                    written.append(kept)
+                write_atomic(kept, post.raw_text)
+                _set_waiting(config, post.slug, entry)
+                written.clear()
+            _publish(config, clone, tally, post, entry)
         _log(config, tally, "submit ")
     print(f"privacy check: {count_findings(findings)}")
     for finding in findings:
@@ -249,7 +261,7 @@ def _submit(config: Config, runner: Runner, file: Path) -> int:
     for reason in review.reasons:
         print(f"  - {reason}")
     print("; ".join(tally.outcomes))
-    return 0 if published else 1
+    return 0 if f"published: {post.slug}" in tally.outcomes else 1
 
 
 def _dry_run(config: Config, runner: Runner, *, include_clog: bool) -> int:

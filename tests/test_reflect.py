@@ -58,7 +58,7 @@ class FakeRunner:
         self.clone: Path | None = None
         self.remote: dict[str, str] = {}
         self.pushed: list[tuple[str, str]] = []
-        self.git_results: dict[str, list[str | Exception | None]] = {}
+        self.git_results: dict[str, list[str | BaseException | None]] = {}
         self.git_dir: str | None = None  # What rev-parse answers, if not the clone's own.
         self.origins: dict[str, str] = {}
         self.visibility: dict[str, str | None] = {f"{OWNER}/clog": "PUBLIC"}
@@ -109,7 +109,7 @@ class FakeRunner:
             assert args[3:5] == pins, args
         step = args[1] if args[1] == "clone" else args[5]
         result = self.git_results[step].pop(0) if self.git_results.get(step) else None
-        if isinstance(result, Exception):
+        if isinstance(result, BaseException):
             raise result
         if result is not None:
             return subprocess.CompletedProcess(args, 1, "", result)
@@ -1238,6 +1238,49 @@ class PublishTests(PublishCase):
         self.assertRegex(self.log()[-1], "published: widget-fast-strict; error: disk full$")
         self.assertIn("published https://", self.status_line())
 
+    def test_kill_before_the_push_is_settled_by_the_next_run(self) -> None:
+        for landed in (True, False):
+            with self.subTest(landed=landed):
+                (self.state_dir / "state.json").unlink(missing_ok=True)
+                self.runner.remote.clear()
+                self.runner.pushed.clear()
+                self.answer(CANDIDATE, DRAFT, PASS)
+                self.runner.git_results = {"push": [KeyboardInterrupt()]}
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_main()
+                (draft,) = self.new_posts()
+                self.assertEqual(
+                    load_waiting(self.state_dir)["widget-fast-strict"].sha256,
+                    parse_post(draft).sha256,
+                )
+                if landed:
+                    self.runner.remote[self.name] = draft.read_text("utf-8").replace(
+                        "draft: true", "draft: false"
+                    )
+                # No position was saved, so the sweep also reads the material again.
+                line = self.sweep({"verdict": "NO_POST"})
+                self.assertTrue(line.endswith("published: widget-fast-strict; no-post"), line)
+                self.assertEqual(len(self.runner.pushed), 0 if landed else 1)
+                self.assertEqual((load_waiting(self.state_dir), self.new_posts()), ({}, []))
+                self.assertIn("published https://", self.status_line())
+                for path in self.delivered():
+                    path.unlink()
+
+    def test_error_after_a_failed_push_keeps_draft_and_record(self) -> None:
+        self.runner.git_results = {"push": ["down", "down"]}
+        self.answer(CANDIDATE, DRAFT, PASS)
+        with mock.patch("reflect.__main__.save_positions", side_effect=OSError("disk full")):
+            self.assertEqual(self.run_main()[0], 1)
+        self.assertEqual([path.stem for path in self.new_posts()], [*load_waiting(self.state_dir)])
+        self.assertEqual(len(self.delivered()), 1)
+
+    def test_error_before_the_record_removes_the_draft(self) -> None:
+        with mock.patch("reflect.__main__.save_waiting", side_effect=OSError("disk full")):
+            self.answer(CANDIDATE, DRAFT, PASS)
+            self.assert_failed_clean("disk full")
+        self.assertEqual(load_waiting(self.state_dir), {})
+        self.assertNotIn("commit", [step[0] for step in self.steps()])
+
 
 class SubmitTests(PublishCase):
     def setUp(self) -> None:
@@ -1327,6 +1370,20 @@ class SubmitTests(PublishCase):
         self.assertIn("published: widget-fast-strict; no-post", self.sweep({"verdict": "NO_POST"}))
         commits = [step for step in self.steps() if step[0] == "commit"]
         self.assertIn("reflection sweep's reviewer", commits[-1][-1])
+
+    def test_kill_before_the_push_is_settled_by_the_next_run(self) -> None:
+        self.runner.git_results = {"push": [KeyboardInterrupt()]}
+        with self.assertRaises(KeyboardInterrupt):
+            self.submit(PASS)
+        self.assertEqual([path.stem for path in self.new_posts()], [*load_waiting(self.state_dir)])
+        self.assertIn("published: widget-fast-strict", self.sweep({"verdict": "NO_POST"}))
+
+    def test_error_before_the_record_leaves_no_draft(self) -> None:
+        with mock.patch("reflect.__main__.save_waiting", side_effect=OSError("disk full")):
+            self.runner.sessions = [stream(PASS)]
+            with self.assertRaises(OSError):
+                self.run_main("submit", str(self.file))
+        self.assertEqual((self.new_posts(), self.runner.pushed), ([], []))
 
     def test_publishing_off(self) -> None:
         self.configure(publish=False)
