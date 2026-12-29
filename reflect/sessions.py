@@ -44,7 +44,7 @@ class Session:
     session_id: str
     items: tuple[Item, ...]
     size: int
-    lines: int
+    end: int
 
 
 @dataclass(frozen=True)
@@ -64,28 +64,28 @@ def item_size(item: Item) -> int:
     return len(json.dumps(asdict(item), ensure_ascii=False).encode("utf-8"))
 
 
-def _count_lines(path: Path) -> int:
-    total = 0
-    with path.open("rb") as handle:
-        while chunk := handle.read(1 << 20):
-            total += chunk.count(b"\n")
-    return total
+def _records(path: Path, start: int, size: int) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Yield (end offset, record) for each complete line between two byte offsets.
 
-
-def _records(path: Path, start: int, stop: int) -> Iterator[dict[str, Any]]:
-    """Yield the user and assistant records on lines start..stop-1."""
+    A line that is no user or assistant record comes as an empty one, so the
+    caller still learns how far the file has been read.
+    """
+    end = start
     with path.open("rb") as handle:
-        for number, line in enumerate(handle):
-            if number >= stop:
+        handle.seek(start)
+        for line in handle:
+            end += len(line)
+            # Without its newline a line is still being written.
+            if end > size or not line.endswith(b"\n"):
                 return
-            if number < start:
-                continue
             try:
                 record = json.loads(line)
             except (ValueError, RecursionError):
-                continue
+                record = None
             if isinstance(record, dict) and record.get("type") in ("user", "assistant"):
-                yield record
+                yield end, record
+            else:
+                yield end, {}
 
 
 def _result_text(content: Any) -> str:
@@ -181,16 +181,19 @@ class _Repositories:
         return repo if self._is_public(repo) else None
 
 
-def _excerpt(
-    path: Path, start: int, stop: int, config: Config, repositories: _Repositories
-) -> tuple[tuple[Item, ...], int, bool]:
-    """Return the latest items that fit the session cap, their size, and
-    whether any record was eligible at all."""
+def _read_session(
+    path: Path, start: int, size: int, config: Config, repositories: _Repositories
+) -> Session | None:
+    """Read on from a byte offset; None when no record there may be read.
+
+    The session holds the latest items that fit its cap, and may hold none.
+    """
     kept: deque[tuple[Item, int]] = deque()
     total = 0
     seq = 0
+    end = start
     any_eligible = False
-    for record in _records(path, start, stop):
+    for end, record in _records(path, start, size):
         repo = repositories.eligible(record.get("cwd"))
         if repo is None:
             continue
@@ -212,7 +215,9 @@ def _excerpt(
             total += kept[-1][1]
             while total > config.max_session_bytes:
                 total -= kept.popleft()[1]
-    return tuple(item for item, _ in kept), total, any_eligible
+    if not any_eligible:
+        return None
+    return Session(path, path.stem, tuple(item for item, _ in kept), total, end)
 
 
 def collect(
@@ -226,35 +231,40 @@ def collect(
     """Find the new material of every eligible session and what this run may take."""
     if not config.transcripts_dir.is_dir():
         raise ReflectError(f"no transcripts folder at {config.transcripts_dir}")
-    transcripts: list[tuple[float, Path]] = []
+    transcripts: list[tuple[float, Path, int]] = []
     for path in config.transcripts_dir.glob("*/*.jsonl"):
         try:
-            transcripts.append((path.stat().st_mtime, path))
+            stat = path.stat()
         except FileNotFoundError:
             continue  # Deleted since the folder was listed.
+        transcripts.append((stat.st_mtime, path, stat.st_size))
     transcripts.sort()
 
     first_run = positions is None
     after = dict(positions or {})
     repositories = _Repositories(config, runner, include_clog)
     found: list[Session] = []
-    for mtime, path in transcripts:
+    for mtime, path, size in transcripts:
+        key = str(path)
+        if size < after.get(key, 0):
+            # Truncated or replaced.  Recorded even if this run takes nothing from
+            # it: once it had grown past the old offset, nobody could tell.
+            after[key] = 0
         if mtime > now - config.quiet_minutes * 60:
             continue
-        key = str(path)
-        # A last line without its newline is still being written, so it isn't counted.
-        lines = _count_lines(path)
         if first_run and mtime < now - config.first_run_days * 86400:
-            after[key] = lines
+            after[key] = size
             continue
         start = after.get(key, 0)
-        if lines <= start:
+        if size == start:
             continue
-        items, size, any_eligible = _excerpt(path, start, lines, config, repositories)
-        if items:
-            found.append(Session(path, path.stem, items, size, lines))
-        elif any_eligible:
-            after[key] = lines
+        session = _read_session(path, start, size, config, repositories)
+        if session is None:
+            continue
+        if session.items:
+            found.append(session)
+        else:
+            after[key] = session.end
 
     taken: list[Session] = []
     total = 0
@@ -263,5 +273,5 @@ def collect(
             break
         total += session.size
         taken.append(session)
-        after[str(session.path)] = session.lines
+        after[str(session.path)] = session.end
     return Sweep(tuple(taken), tuple(found[len(taken) :]), after)

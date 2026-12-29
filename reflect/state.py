@@ -1,4 +1,4 @@
-"""What a run remembers: lines consumed per transcript, and one run at a time."""
+"""What a run remembers: bytes consumed per transcript, and one run at a time."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from . import ReflectError, write_atomic
 
 
 def load_positions(state_dir: Path) -> dict[str, int] | None:
-    """Return the lines consumed per transcript path, or None before the first run."""
+    """Return the byte offset consumed per transcript path, or None before the first run."""
     path = state_dir / "state.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -22,7 +22,7 @@ def load_positions(state_dir: Path) -> dict[str, int] | None:
         # Not the same as no file: starting over would propose old events again.
         raise ReflectError(f"{path}: not valid JSON") from exc
     if not isinstance(data, dict) or not all(type(n) is int and n >= 0 for n in data.values()):
-        raise ReflectError(f"{path}: expected line counts by transcript path")
+        raise ReflectError(f"{path}: expected byte offsets by transcript path")
     return data
 
 

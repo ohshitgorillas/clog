@@ -352,23 +352,63 @@ class ExcerptTests(ReflectCase):
         self.assertEqual(
             [item.text for item in sweep.taken[0].items], ["before", "a lone ? surrogate"]
         )
-        self.assertEqual(sweep.positions[str(path)], 7)
+        # Up to the end of the last complete line.
+        self.assertEqual(sweep.positions[str(path)], path.read_bytes().rindex(b"\n") + 1)
 
-    def test_consumed_lines_are_not_returned_again(self) -> None:
+    def test_unchanged_file_is_not_opened(self) -> None:
+        path = self.write("s1", self.widget, [user("one")])
+        positions = self.collect().positions
+        self.assertEqual(positions[str(path)], path.stat().st_size)
+        path.chmod(0)
+        self.addCleanup(path.chmod, 0o600)
+        self.assertEqual(self.collect(positions).taken, ())
+        with self.assertRaises(PermissionError):
+            self.collect({})  # Opening it would have failed.
+
+    def test_appended_lines_are_returned_once(self) -> None:
         first = [user("one"), user("two")]
         self.write("s1", self.widget, first)
         positions = self.collect().positions
-        self.assertEqual(self.collect(positions).taken, ())
         self.write("s1", self.widget, [*first, user("three")])
-        (session,) = self.collect(positions).taken
+        sweep = self.collect(positions)
+        (session,) = sweep.taken
         self.assertEqual([(i.seq, i.text) for i in session.items], [(0, "three")])
+        self.assertEqual(self.collect(sweep.positions).taken, ())
+
+    def test_partial_last_line_waits_until_it_is_complete(self) -> None:
+        path = self.write("s1", self.widget, [user("one"), user("two")])
+        whole = path.read_bytes()
+        times = (NOW - 2 * HOUR, NOW - 2 * HOUR)
+        path.write_bytes(whole[:-10])
+        os.utime(path, times)
+        sweep = self.collect()
+        self.assertEqual([i.text for i in sweep.taken[0].items], ["one"])
+        path.write_bytes(whole)
+        os.utime(path, times)
+        sweep = self.collect(sweep.positions)
+        self.assertEqual([i.text for i in sweep.taken[0].items], ["two"])
+        self.assertEqual(sweep.positions[str(path)], len(whole))
+
+    def test_truncated_file_is_read_from_the_start(self) -> None:
+        path = self.write("s1", self.widget, [user("one"), user("two")])
+        positions = self.collect().positions
+        self.write("s1", self.widget, [user("new")])
+        (session,) = self.collect(positions).taken
+        self.assertEqual([i.text for i in session.items], ["new"])
+        # Seen while it is still busy: remembered, though nothing is read yet.
+        self.write("s1", self.widget, [user("new")], age=0)
+        self.assertEqual(self.collect(positions).positions[str(path)], 0)
 
     def test_first_run_marks_old_transcripts_consumed(self) -> None:
         old = self.write("old", self.widget, [user("old"), user("older")], age=8 * DAY)
+        size = old.stat().st_size
+        old.chmod(0)  # Recorded without being opened.
+        self.addCleanup(old.chmod, 0o600)
         self.write("new", self.widget, [user("new")], age=6 * DAY)
         sweep = self.collect()
         self.assertEqual([s.session_id for s in sweep.taken], ["new"])
-        self.assertEqual(sweep.positions[str(old)], 2)
+        self.assertEqual(sweep.positions[str(old)], size)
+        old.chmod(0o600)
         # Only the first run: later, an old transcript without a position is new.
         self.assertEqual(len(self.collect({}).taken), 2)
 
