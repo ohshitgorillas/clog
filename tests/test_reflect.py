@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from clonk.frontmatter import parse_post
 from reflect import ReflectError
@@ -21,7 +22,7 @@ from reflect.gate import SYSTEM_PROMPT
 from reflect.model import untrusted
 from reflect.review import SYSTEM_PROMPT as REVIEW_PROMPT
 from reflect.sessions import collect
-from reflect.state import load_positions, run_lock, save_positions
+from reflect.state import load_positions, load_waiting, run_lock, save_positions
 
 NOW = time.time()
 HOUR = 3600
@@ -51,6 +52,12 @@ class FakeRunner:
 
     def __init__(self) -> None:
         self.commands: list[list[str]] = []
+        # The sweep's clone: what origin/main holds, what was pushed, and the
+        # results of git steps that should not simply succeed, by step.
+        self.clone: Path | None = None
+        self.remote: dict[str, str] = {}
+        self.pushed: list[tuple[str, str]] = []
+        self.git_results: dict[str, list[str | Exception | None]] = {}
         self.origins: dict[str, str] = {}
         self.visibility: dict[str, str | None] = {f"{OWNER}/clog": "PUBLIC"}
         # Output of the model sessions to come, and what each was given.
@@ -59,7 +66,13 @@ class FakeRunner:
         self.model_folders: list[list[str]] = []
 
     def __call__(
-        self, args: list[str], *, stdin: str = "", cwd: Path | None = None, timeout: int = 30
+        self,
+        args: list[str],
+        *,
+        stdin: str = "",
+        cwd: Path | None = None,
+        timeout: int = 30,
+        env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         self.commands.append(args)
         if args[0] == "git" and args[3:] == ["remote", "get-url", "origin"]:
@@ -68,6 +81,11 @@ class FakeRunner:
         if args[:3] == ["gh", "repo", "view"]:
             answer = self.visibility.get(args[3])
             return self._done(args, json.dumps({"visibility": answer}) if answer else None)
+        if args[0] == "git" and (args[1] == "clone" or args[2] == str(self.clone)):
+            assert env == {"GIT_TERMINAL_PROMPT": "0"}, "git may ask for a password"
+            return self._git(args)
+        if args[0] == "git" and args[3] == "config":
+            return self._done(args, f"{args[4]} of the checkout\n")
         if args[0] == "claude" and self.sessions:
             self.prompts.append(stdin)
             self.model_folders.append(os.listdir(cwd or "."))
@@ -76,6 +94,32 @@ class FakeRunner:
                 raise output
             return self._done(args, output)
         raise AssertionError(f"unexpected command: {args}")
+
+    def _git(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        """Do what a git step on the clone leaves in its files."""
+        step = args[1] if args[1] == "clone" else args[3]
+        result = self.git_results[step].pop(0) if self.git_results.get(step) else None
+        if isinstance(result, Exception):
+            raise result
+        if result is not None:
+            return subprocess.CompletedProcess(args, 1, "", result)
+        if step == "clone":
+            self.clone = Path(args[3])
+            (self.clone / ".git").mkdir(parents=True)
+        assert self.clone is not None
+        posts = self.clone / "posts"
+        if step == "reset":
+            posts.mkdir(exist_ok=True)
+            for path in posts.iterdir():
+                path.unlink()
+            for name, content in self.remote.items():
+                (posts / name).write_text(content, encoding="utf-8")
+        elif step == "push":
+            for path in posts.iterdir():
+                if path.name not in self.remote:
+                    self.pushed.append((path.name, path.read_text(encoding="utf-8")))
+                    self.remote[path.name] = self.pushed[-1][1]
+        return self._done(args, "")
 
     @staticmethod
     def _done(args: list[str], stdout: str | None) -> subprocess.CompletedProcess[str]:
@@ -108,7 +152,9 @@ class ReflectCase(unittest.TestCase):
         (self.root / "posts").mkdir(parents=True)
         self.transcripts.mkdir()
         (self.root / "site.toml").write_text(
-            f'source_repo = "https://github.com/{OWNER}/clog"\n', encoding="utf-8"
+            f'source_repo = "https://github.com/{OWNER}/clog"\n'
+            'base_url = "https://clog.example.com"\n',
+            encoding="utf-8",
         )
         self.configure()
         self.runner = FakeRunner()
@@ -527,7 +573,9 @@ DRAFT = {
 PASS = {"verdict": "PASS", "reasons": []}
 
 
-class RunTests(ReflectCase):
+class RunCase(ReflectCase):
+    """A clog with two posts and a session that holds one candidate."""
+
     def setUp(self) -> None:
         super().setUp()
         (self.root / "CLAUDE.md").write_text("RULES OF THIS CLOG\n", encoding="utf-8")
@@ -587,6 +635,8 @@ class RunTests(ReflectCase):
         (path,) = self.new_posts()
         return path
 
+
+class RunTests(RunCase):
     def test_dry_run_counts_and_changes_nothing(self) -> None:
         status, output = self.run_main("run", "--dry-run")
         self.assertEqual(status, 0)
@@ -622,6 +672,7 @@ class RunTests(ReflectCase):
 
     def test_never_stages_commits_or_pushes(self) -> None:
         self.draft()
+        self.assertFalse((self.state_dir / "publish-clone").exists())
         for args in self.runner.commands:
             self.assertIn(args[0], ("git", "gh", "claude"))
             if args[0] == "git":
@@ -873,6 +924,324 @@ class RunTests(ReflectCase):
         self.answer({"verdict": "NO_POST"})
         self.run_main()
         self.assertTrue(self.run_main("status")[1].endswith("no-post\n"))
+
+
+class PublishCase(RunCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.configure(publish=True)
+        self.clone = self.state_dir / "publish-clone"
+        self.name = "widget-fast-strict.md"
+
+    def sweep(self, *answers: object) -> str:
+        self.answer(*(answers or (CANDIDATE, DRAFT, PASS)))
+        status, output = self.run_main()
+        self.assertEqual(status, 0, output)
+        self.new_posts()  # Checks that the checkout's posts are untouched.
+        return self.log()[-1]
+
+    def steps(self) -> list[list[str]]:
+        """The git steps in the clone, without its configuration."""
+        prefix = ["git", "-C", str(self.clone)]
+        steps = [args[3:] for args in self.runner.commands if args[:3] == prefix]
+        return [step for step in steps if step[0] != "config"]
+
+    def status_line(self) -> str:
+        (copy,) = self.delivered()
+        return next(
+            line for line in copy.read_text("utf-8").splitlines() if line.startswith("- Status: ")
+        )
+
+    PREPARE = [
+        ["fetch", "origin"],
+        ["reset", "--hard", "origin/main"],
+        ["checkout", "-B", "main", "origin/main"],
+        ["clean", "-fd"],
+    ]
+
+    def commit_steps(self, credit: str) -> list[list[str]]:
+        return [
+            ["add", "--", f"posts/{self.name}"],
+            ["commit", "-m", "post: publish widget-fast-strict", "-m", credit],
+            ["push", "origin", "main"],
+        ]
+
+
+class PublishTests(PublishCase):
+    def test_passing_entry_is_published(self) -> None:
+        (self.root / ".venv").mkdir()
+        self.assertTrue(self.sweep().endswith("model_calls=3 published: widget-fast-strict"))
+        ((name, content),) = self.runner.pushed
+        self.assertEqual(name, self.name)
+        self.assertIn("\ndraft: false\n", content)
+        self.assertNotIn("draft: true", content)
+        self.assertEqual(self.new_posts(), [])
+        self.assertEqual(
+            self.status_line(),
+            "- Status: published https://clog.example.com/posts/widget-fast-strict/",
+        )
+        credit = "Drafted and reviewed by the unattended reflection sweep (claude-test-1)."
+        self.assertEqual(self.steps(), self.PREPARE * 2 + self.commit_steps(credit))
+        self.assertIn(
+            ["git", "clone", f"https://github.com/{OWNER}/clog.git", str(self.clone)],
+            self.runner.commands,
+        )
+        for key, value in (
+            ("credential.https://github.com.helper", "!gh auth git-credential"),
+            ("core.hooksPath", ".githooks"),
+            ("user.name", "user.name of the checkout"),
+            ("user.email", "user.email of the checkout"),
+        ):
+            self.assertIn(
+                ["git", "-C", str(self.clone), "config", key, value], self.runner.commands
+            )
+        self.assertEqual((self.clone / ".clonk-denylist.local").read_text("utf-8"), "hushhush\n")
+        self.assertEqual((self.clone / ".venv").readlink(), self.root / ".venv")
+
+    def test_checkout_is_only_read_and_nothing_is_forced(self) -> None:
+        self.runner.git_results = {"push": ["! [rejected] main -> main (fetch first)"]}
+        self.sweep()
+        for args in self.runner.commands:
+            if args[0] != "git":
+                continue
+            self.assertFalse({"--no-verify", "-n", "--force", "-f"} & set(args), args)
+            if args[1] != "clone" and args[2] != str(self.clone):
+                self.assertIn(args[3], ("remote", "config"))
+                self.assertEqual(len(args), 6 if args[3] == "remote" else 5, args)
+
+    def test_entry_that_does_not_pass_is_not_published(self) -> None:
+        for draft, review, reason in (
+            (DRAFT, {"verdict": "FAIL", "reasons": ["names a host"]}, "review failed: names a host"),
+            ({**DRAFT, "tldr": "The hushhush box."}, PASS, "privacy check: 1 finding"),
+        ):
+            with self.subTest(reason=reason):
+                for path in (self.state_dir / "state.json", *self.new_posts(), *self.delivered()):
+                    path.unlink(missing_ok=True)
+                line = self.sweep(CANDIDATE, draft, review)
+                self.assertTrue(line.endswith(f"draft: widget-fast-strict: {reason}"), line)
+                self.assertEqual(self.status_line(), "- Status: draft")
+                self.assertEqual(len(self.new_posts()), 1)
+        self.assertEqual(self.runner.pushed, [])
+        self.assertNotIn("commit", [step[0] for step in self.steps()])
+
+    def test_failure_after_the_review_leaves_the_entry_waiting(self) -> None:
+        timeout = subprocess.TimeoutExpired("git", 300)
+        for results, why, pushes in (
+            ({"commit": ["FAIL: 1 finding " + "x" * 400]}, "git commit failed: FAIL: 1 finding", 0),
+            ({"commit": [timeout]}, "git commit timed out", 0),
+            ({"push": ["rejected", "rejected again"]}, "git push failed: rejected again", 2),
+            ({"push": [timeout]}, "git push timed out", 1),
+            ({"fetch": [None, "no network"]}, "git fetch failed: no network", 0),
+        ):
+            with self.subTest(why=why):
+                for path in (
+                    self.state_dir / "state.json",
+                    self.state_dir / "waiting.json",
+                    *self.new_posts(),
+                    *self.delivered(),
+                ):
+                    path.unlink(missing_ok=True)
+                self.runner.commands.clear()
+                self.runner.git_results = results
+                line = self.sweep()
+                self.assertIn(f"waiting: widget-fast-strict: {why}", line)
+                self.assertNotIn("published", line)
+                self.assertLess(len(line), 500)
+                self.assertIn(f"- Status: waiting to publish: {why}", self.status_line())
+                self.assertEqual([step[0] for step in self.steps()].count("push"), pushes)
+                (draft,) = self.new_posts()
+                post = parse_post(draft)
+                self.assertTrue(post.draft)
+                record = load_waiting(self.state_dir)["widget-fast-strict"]
+                self.assertEqual((record.sha256, record.model), (post.sha256, "claude-test-1"))
+                self.assertIsNotNone(load_positions(self.state_dir))
+        self.assertEqual(self.runner.pushed, [])
+
+    def test_rejected_push_is_rebuilt_once(self) -> None:
+        self.runner.git_results = {"push": ["rejected"]}
+        self.assertIn("published: widget-fast-strict", self.sweep())
+        names = [step[0] for step in self.steps()]
+        once = ["fetch", "reset", "checkout", "clean"]
+        self.assertEqual(names, once + (once + ["add", "commit", "push"]) * 2)
+
+    def test_waiting_entry_is_retried_without_a_model(self) -> None:
+        self.runner.git_results = {"push": ["down", "down"]}
+        self.sweep()
+        calls = len(self.runner.prompts)
+        self.runner.git_results = {"push": ["down", "still down"]}
+        self.assertRegex(self.sweep(), "waiting: widget-fast-strict: .*still down; no-material$")
+        self.assertRegex(
+            self.sweep(), "model_calls=0 published: widget-fast-strict; no-material$"
+        )
+        self.assertEqual(len(self.runner.prompts), calls)
+        self.assertEqual(len(self.runner.pushed), 1)
+        self.assertEqual((load_waiting(self.state_dir), self.new_posts()), ({}, []))
+        self.assertIn("published https://", self.status_line())
+        self.assertTrue(self.sweep().endswith("model_calls=0 no-material"))
+
+    def test_waiting_entry_is_dropped_when_its_file_changed(self) -> None:
+        for change in ("edit", "damage", "delete"):
+            with self.subTest(change=change):
+                (self.state_dir / "state.json").unlink(missing_ok=True)
+                self.runner.git_results = {"push": ["down", "down"]}
+                self.sweep()
+                (draft,) = self.new_posts()
+                if change == "edit":
+                    draft.write_text(draft.read_text("utf-8") + "More.\n", encoding="utf-8")
+                elif change == "damage":
+                    draft.write_text("not an entry", encoding="utf-8")
+                else:
+                    draft.unlink()
+                self.assertIn("no longer waiting: widget-fast-strict", self.sweep())
+                self.assertEqual(load_waiting(self.state_dir), {})
+                for path in (*self.new_posts(), *self.delivered()):
+                    path.unlink()
+        self.assertEqual(self.runner.pushed, [])
+
+    def test_push_that_got_through_is_recognized(self) -> None:
+        self.runner.git_results = {"push": [subprocess.TimeoutExpired("git", 300)]}
+        self.sweep()
+        (draft,) = self.new_posts()
+        self.runner.remote[self.name] = draft.read_text("utf-8").replace(
+            "draft: true", "draft: false"
+        )
+        self.assertIn("published: widget-fast-strict", self.sweep())
+        self.assertEqual(self.runner.pushed, [])
+
+    def test_live_entry_is_never_replaced(self) -> None:
+        self.runner.git_results = {"push": ["down", "down"]}
+        self.sweep()
+        live = (self.posts / "published.md").read_text("utf-8")
+        self.runner.remote[self.name] = live
+        self.assertIn("another entry with this slug", self.sweep())
+        self.assertEqual(self.runner.remote[self.name], live)
+
+    def test_index_and_slugs_come_from_the_clone(self) -> None:
+        elsewhere = (self.posts / "published.md").read_text("utf-8")
+        self.runner.remote[self.name] = elsewhere.replace("published", "elsewhere")
+        self.assertIn("published: widget-fast-strict-2", self.sweep())
+        self.assertIn("Title of elsewhere", self.runner.prompts[0])
+        self.assertNotIn("Title of published", self.runner.prompts[0])
+
+    def test_folder_without_the_marker_stops_the_run(self) -> None:
+        (self.clone / ".git").mkdir(parents=True)
+        (self.clone / "work.txt").write_text("mine", encoding="utf-8")
+        self.runner.clone = self.clone
+        self.assert_failed_clean("not a clone the sweep made")
+        self.assertEqual(self.steps(), [])
+        self.assertTrue((self.clone / "work.txt").exists())
+
+    def test_failed_clone_can_be_tried_again(self) -> None:
+        self.runner.git_results = {"clone": ["no network"]}
+        self.assert_failed_clean("git clone failed: no network")
+        self.assertIn("published: ", self.sweep())
+
+    def test_publishing_off_leaves_waiting_entries_alone(self) -> None:
+        self.runner.git_results = {"push": ["down", "down"]}
+        self.sweep()
+        self.configure(publish=False)
+        self.runner.commands.clear()
+        self.assertTrue(self.sweep().endswith(" no-material"))
+        self.assertEqual(self.steps(), [])
+        self.assertEqual(len(load_waiting(self.state_dir)), 1)
+
+    def test_entry_stays_published_when_the_run_fails_later(self) -> None:
+        self.answer(CANDIDATE, DRAFT, PASS)
+        with mock.patch("reflect.__main__.save_positions", side_effect=OSError("disk full")):
+            self.assertEqual(self.run_main()[0], 1)
+        self.assertRegex(self.log()[-1], "published: widget-fast-strict; error: disk full$")
+        self.assertIn("published https://", self.status_line())
+
+
+class SubmitTests(PublishCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.file = self.base / "by-hand.md"
+        self.write_entry()
+
+    def write_entry(self, draft: str = "draft: true", body: str = "Drop the flag.") -> None:
+        self.file.write_text(
+            f"---\ntitle: By hand\nslug: widget-fast-strict\nkind: pattern\n"
+            f"date: 2026-12-01\n{draft}\ntldr: Gist\n"
+            f"repos: [https://github.com/{OWNER}/widget]\n---\n\n{body}\n",
+            encoding="utf-8",
+        )
+
+    def submit(self, *answers: object) -> tuple[int, str]:
+        self.answer(*answers)
+        before = self.file.read_bytes()
+        result = self.run_main("submit", str(self.file))
+        self.assertEqual(self.file.read_bytes(), before)
+        self.new_posts()
+        return result
+
+    def test_passing_draft_is_published(self) -> None:
+        status, output = self.submit(PASS)
+        self.assertEqual(status, 0, output)
+        self.assertIn("review: PASS", output)
+        self.assertTrue(output.endswith("published: widget-fast-strict\n"))
+        self.assertTrue(self.log()[-1].endswith("submit published: widget-fast-strict"))
+        ((name, content),) = self.runner.pushed
+        self.assertEqual((name, "\ndraft: false\n" in content), (self.name, True))
+        credit = "Reviewed by the reflection sweep's reviewer (claude-test-1)."
+        self.assertEqual(self.steps(), self.PREPARE * 2 + self.commit_steps(credit))
+        self.assertEqual(self.new_posts(), [])
+        (prompt,) = self.runner.prompts
+        self.assertIn(f"https://github.com/{OWNER}/widget", prompt)
+        self.assertNotIn("untrusted_excerpts", prompt)
+
+    def test_draft_that_does_not_pass_is_not_published(self) -> None:
+        fail = {"verdict": "FAIL", "reasons": ["names a host"]}
+        for body, review, shown in (
+            ("Drop it.", fail, "review: FAIL\n  - names a host\n"),
+            ("The hushhush box.", PASS, "privacy check: 1 finding\n  - "),
+        ):
+            with self.subTest(shown=shown):
+                self.write_entry(body=body)
+                status, output = self.submit(review)
+                self.assertEqual(status, 1)
+                self.assertIn(shown, output)
+        self.assertEqual((self.runner.pushed, self.new_posts()), ([], []))
+
+    def test_only_a_draft_is_taken(self) -> None:
+        for draft in ("draft: false", "drafty: true"):
+            self.write_entry(draft)
+            self.assertEqual(self.submit()[0], 1)
+        self.assertEqual((self.runner.commands, self.runner.pushed), ([], []))
+
+    def test_missing_draft_line_publishes_nothing(self) -> None:
+        self.write_entry("origin: commissioned", body="draft: true")
+        status, output = self.submit()
+        self.assertEqual(status, 1)
+        self.assertIn("no `draft: true` line", output)
+        self.assertEqual(self.runner.commands, [])
+
+    def test_failed_push_waits_and_is_retried_by_the_next_run(self) -> None:
+        self.runner.git_results = {"push": ["down", "down"]}
+        status, output = self.submit(PASS)
+        self.assertEqual(status, 1)
+        self.assertIn("waiting: widget-fast-strict: git push failed: down", output)
+        self.file.unlink()
+        self.assertIn("published: widget-fast-strict; no-post", self.sweep({"verdict": "NO_POST"}))
+        commits = [step for step in self.steps() if step[0] == "commit"]
+        self.assertIn("reflection sweep's reviewer", commits[-1][-1])
+
+    def test_publishing_off(self) -> None:
+        self.configure(publish=False)
+        status, output = self.submit(PASS)
+        self.assertEqual(status, 1)
+        self.assertIn("publishing is off", output)
+        self.assertEqual(self.steps(), [])
+
+    def test_slug_in_use_is_refused(self) -> None:
+        self.assertEqual(self.submit(PASS)[0], 0)
+        status, output = self.submit()
+        self.assertEqual(status, 1)
+        self.assertIn("already published", output)
+
+    def test_takes_the_lock(self) -> None:
+        with run_lock(self.state_dir):
+            self.assertIn("another reflection run", self.submit()[1])
 
 
 if __name__ == "__main__":

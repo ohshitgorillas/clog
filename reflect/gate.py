@@ -81,6 +81,13 @@ def load_posts(posts_dir: Path) -> list[Post]:
     return flat + bundles
 
 
+def taken_slugs(posts: list[Post]) -> set[str]:
+    """Return every slug and file name in use among the posts."""
+    return {post.slug for post in posts} | {
+        post.bundle_dir.name if post.bundle_dir else post.source_path.stem for post in posts
+    }
+
+
 def _evidence(what: str, seq: Any, quote: str, items: dict[int, Item]) -> Evidence:
     item = items.get(seq) if type(seq) is int else None
     if item is None:

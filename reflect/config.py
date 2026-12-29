@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import tomllib
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import ReflectError
 
@@ -40,6 +41,7 @@ class Config:
     posts_dir: Path
     denylist_path: Path | None
     clog_repo: str
+    site_host: str
     transcripts_dir: Path
     state_dir: Path
     deliver_dir: Path | None
@@ -103,6 +105,9 @@ def load_config(root: Path) -> Config:
     clog = parse_github_url(site.get("source_repo", ""))
     if clog is None:
         raise ReflectError("site.toml: 'source_repo' must be a GitHub URL")
+    host = urlsplit(site.get("base_url", "")).hostname
+    if not host:
+        raise ReflectError("site.toml: 'base_url' must be a URL")
     if raw["max_session_bytes"] > raw["max_run_bytes"]:
         # Such a session would fit no run and hold up every one behind it.
         raise ReflectError(f"{CONFIG_FILE}: 'max_session_bytes' must not exceed 'max_run_bytes'")
@@ -113,6 +118,7 @@ def load_config(root: Path) -> Config:
         posts_dir=root / site.get("posts_dir", "posts"),
         denylist_path=root / denylist if denylist else None,
         clog_repo="/".join(clog).lower(),
+        site_host=host,
         transcripts_dir=_absolute("transcripts_dir", raw["transcripts_dir"]),
         state_dir=_absolute("state_dir", raw["state_dir"]),
         deliver_dir=_absolute("deliver_dir", raw["deliver_dir"]) if raw["deliver_dir"] else None,

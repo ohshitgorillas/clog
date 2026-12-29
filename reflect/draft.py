@@ -18,7 +18,7 @@ from clonk.linter import IGNORE_DIRECTIVE_RE, lint_text, load_denylist
 
 from . import ReflectError, write_atomic
 from .config import Config
-from .gate import Candidate, Evidence
+from .gate import Candidate, Evidence, taken_slugs
 from .model import Ask, answer_schema, untrusted
 from .sessions import clean_text
 
@@ -92,8 +92,7 @@ def _delivery_path(config: Config, slug: str, date: _dt.date | str) -> Path | No
 def _unique_slug(config: Config, wanted: str, posts: list[Post], today: _dt.date) -> str:
     base = re.sub(r"[^a-z0-9]+", "-", wanted.lower()).strip("-")
     base = base[:MAX_SLUG_CHARS].strip("-") or "untitled"
-    used = {post.slug for post in posts}
-    used |= {post.bundle_dir.name if post.bundle_dir else post.source_path.stem for post in posts}
+    used = taken_slugs(posts)
     slug, number = base, 1
     while True:
         delivered = _delivery_path(config, slug, today)
@@ -243,3 +242,13 @@ def deliver(
     path.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(path, f"{header}\n---\n{post.raw_text}")
     written.append(path)
+
+
+def set_status(config: Config, slug: str, date: str, status: str) -> None:
+    """Change the status in a delivered copy, if the reader has left it in place."""
+    path = _delivery_path(config, slug, date)
+    if path is None or not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    line = f"- Status: {status}"
+    write_atomic(path, re.sub(r"^- Status: .*$", lambda _: line, text, count=1, flags=re.M))

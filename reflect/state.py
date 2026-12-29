@@ -1,12 +1,16 @@
-"""What a run remembers: bytes consumed per transcript, and one run at a time."""
+"""What a run remembers: bytes consumed per transcript, reviewed entries that wait
+to be published, and that one run goes at a time."""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 import fcntl
 import json
 from pathlib import Path
 from typing import Iterator
+
+from clonk.frontmatter import SLUG_RE
 
 from . import ReflectError, write_atomic
 
@@ -28,6 +32,35 @@ def load_positions(state_dir: Path) -> dict[str, int] | None:
 
 def save_positions(state_dir: Path, positions: dict[str, int]) -> None:
     write_atomic(state_dir / "state.json", json.dumps(positions, indent=0, sort_keys=True) + "\n")
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """An entry that passed review and is not published yet, by its slug."""
+
+    sha256: str  # Of the reviewed text; any other text has not been reviewed.
+    model: str
+    submitted: bool
+
+
+def load_waiting(state_dir: Path) -> dict[str, Waiting]:
+    # Not part of state.json: that is saved by a clean run only, this at once.
+    path = state_dir / "waiting.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        entries = {slug: Waiting(**record) for slug, record in data.items()}
+    except FileNotFoundError:
+        return {}
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ReflectError(f"{path}: expected records of waiting entries") from exc
+    if not all(SLUG_RE.fullmatch(slug) for slug in entries):
+        raise ReflectError(f"{path}: a slug is not valid")
+    return entries
+
+
+def save_waiting(state_dir: Path, entries: dict[str, Waiting]) -> None:
+    data = {slug: asdict(entry) for slug, entry in entries.items()}
+    write_atomic(state_dir / "waiting.json", json.dumps(data, indent=1, sort_keys=True) + "\n")
 
 
 @contextmanager
