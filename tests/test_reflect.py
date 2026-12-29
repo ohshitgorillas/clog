@@ -20,6 +20,7 @@ from reflect.__main__ import main
 from reflect.config import CONFIG_FILE, load_config, parse_github_url
 from reflect.gate import SYSTEM_PROMPT
 from reflect.model import untrusted
+from reflect.publish import MARKER
 from reflect.review import SYSTEM_PROMPT as REVIEW_PROMPT
 from reflect.sessions import collect
 from reflect.state import load_positions, load_waiting, run_lock, save_positions
@@ -58,6 +59,7 @@ class FakeRunner:
         self.remote: dict[str, str] = {}
         self.pushed: list[tuple[str, str]] = []
         self.git_results: dict[str, list[str | Exception | None]] = {}
+        self.git_dir: str | None = None  # What rev-parse answers, if not the clone's own.
         self.origins: dict[str, str] = {}
         self.visibility: dict[str, str | None] = {f"{OWNER}/clog": "PUBLIC"}
         # Output of the model sessions to come, and what each was given.
@@ -82,7 +84,12 @@ class FakeRunner:
             answer = self.visibility.get(args[3])
             return self._done(args, json.dumps({"visibility": answer}) if answer else None)
         if args[0] == "git" and (args[1] == "clone" or args[2] == str(self.clone)):
-            assert env == {"GIT_TERMINAL_PROMPT": "0"}, "git may ask for a password"
+            clone = Path(args[3]) if args[1] == "clone" else self.clone
+            assert clone is not None
+            assert env == {
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_CEILING_DIRECTORIES": str(clone.parent),
+            }, env
             return self._git(args)
         if args[0] == "git" and args[3] == "config":
             return self._done(args, f"{args[4]} of the checkout\n")
@@ -97,7 +104,10 @@ class FakeRunner:
 
     def _git(self, args: list[str]) -> subprocess.CompletedProcess[str]:
         """Do what a git step on the clone leaves in its files."""
-        step = args[1] if args[1] == "clone" else args[3]
+        if args[1] != "clone":
+            pins = [f"--git-dir={self.clone}/.git", f"--work-tree={self.clone}"]
+            assert args[3:5] == pins, args
+        step = args[1] if args[1] == "clone" else args[5]
         result = self.git_results[step].pop(0) if self.git_results.get(step) else None
         if isinstance(result, Exception):
             raise result
@@ -108,6 +118,8 @@ class FakeRunner:
             (self.clone / ".git").mkdir(parents=True)
         assert self.clone is not None
         posts = self.clone / "posts"
+        if step == "rev-parse":
+            return self._done(args, (self.git_dir or f"{self.clone}/.git") + "\n")
         if step == "reset":
             posts.mkdir(exist_ok=True)
             for path in posts.iterdir():
@@ -943,9 +955,12 @@ class PublishCase(RunCase):
 
     def steps(self) -> list[list[str]]:
         """The git steps in the clone, without its configuration."""
+        return [step for step in self.all_steps() if step[0] not in ("config", "rev-parse")]
+
+    def all_steps(self) -> list[list[str]]:
         prefix = ["git", "-C", str(self.clone)]
-        steps = [args[3:] for args in self.runner.commands if args[:3] == prefix]
-        return [step for step in steps if step[0] != "config"]
+        # The fake git checks that the next two arguments pin the repository.
+        return [args[5:] for args in self.runner.commands if args[:3] == prefix]
 
     def status_line(self) -> str:
         (copy,) = self.delivered()
@@ -993,9 +1008,7 @@ class PublishTests(PublishCase):
             ("user.name", "user.name of the checkout"),
             ("user.email", "user.email of the checkout"),
         ):
-            self.assertIn(
-                ["git", "-C", str(self.clone), "config", key, value], self.runner.commands
-            )
+            self.assertIn(["config", key, value], self.all_steps())
         self.assertEqual((self.clone / ".clonk-denylist.local").read_text("utf-8"), "hushhush\n")
         self.assertEqual((self.clone / ".venv").readlink(), self.root / ".venv")
 
@@ -1150,6 +1163,19 @@ class PublishTests(PublishCase):
         self.assert_failed_clean("not a clone the sweep made")
         self.assertEqual(self.steps(), [])
         self.assertTrue((self.clone / "work.txt").exists())
+
+    def test_clone_that_git_takes_for_another_repository_stops_the_run(self) -> None:
+        (self.clone / ".git").mkdir(parents=True)
+        (self.clone / ".git" / MARKER).write_text("", encoding="utf-8")
+        self.runner.clone = self.clone
+        self.runner.git_dir = str(self.base / ".git")
+        self.assert_failed_clean("as its own repository")
+        self.assertEqual(self.all_steps(), [["rev-parse", "--absolute-git-dir"]])
+        # As git answers when it is told where to look and finds it damaged.
+        self.runner.commands.clear()
+        self.runner.git_results = {"rev-parse": ["fatal: not a git repository"]}
+        self.assert_failed_clean("not a git repository")
+        self.assertEqual(self.all_steps(), [["rev-parse", "--absolute-git-dir"]])
 
     def test_failed_clone_can_be_tried_again(self) -> None:
         self.runner.git_results = {"clone": ["no network"]}

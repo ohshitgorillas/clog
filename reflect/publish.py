@@ -7,6 +7,10 @@ it on any branch with work in progress.  So nothing is ever committed there.
 The clone in the state folder is made to match origin/main before every use,
 and nothing in it is worth keeping.  The repository's hooks stay on in it: they
 lint and test each commit once more, and a refusal keeps the entry a draft.
+
+Git looks for a repository in the folders above when the one it is given is
+damaged, and a reset there would destroy somebody's work.  So every command
+names the clone's git folder itself, and may not search above it.
 """
 
 from __future__ import annotations
@@ -36,13 +40,14 @@ class PublishClone:
         self._config = config
         self._runner = runner
         self.path = config.state_dir / "publish-clone"
+        self._git_dir = self.path / ".git"
         self._posts = config.posts_dir.relative_to(config.root)
 
-    def _run(self, args: list[str], timeout: int) -> str:
+    def _run(self, options: list[str], step: str, *args: str, timeout: int = 60) -> str:
         """Run a git command that must succeed, and return its output."""
-        step = args[3] if args[1] == "-C" else args[1]
+        env = {**GIT_ENV, "GIT_CEILING_DIRECTORIES": str(self.path.parent.resolve())}
         try:
-            result = self._runner(args, timeout=timeout, env=GIT_ENV)
+            result = self._runner(["git", *options, step, *args], timeout=timeout, env=env)
         except subprocess.TimeoutExpired as exc:
             raise ReflectError(f"git {step} timed out after {timeout} s") from exc
         except OSError as exc:
@@ -52,13 +57,24 @@ class PublishClone:
             raise ReflectError(f"git {step} failed: {said}")
         return result.stdout
 
-    def _git(self, *args: str, timeout: int = 60) -> str:
-        return self._run(["git", "-C", str(self.path), *args], timeout)
+    def _git(self, step: str, *args: str, timeout: int = 60) -> str:
+        """Run a git command on the clone and on nothing else."""
+        pinned = ["-C", str(self.path), f"--git-dir={self._git_dir}", f"--work-tree={self.path}"]
+        return self._run(pinned, step, *args, timeout=timeout)
+
+    def _confirm(self) -> None:
+        """Stop unless the folder is the sweep's clone and git takes it for one."""
+        if not (self._git_dir / MARKER).is_file():
+            raise ReflectError(f"{self.path} is not a clone the sweep made; move it away")
+        # Only the state folder is resolved: a link further down leads out of it.
+        expected = self.path.parent.resolve() / self.path.name / ".git"
+        if self._git("rev-parse", "--absolute-git-dir").rstrip("\n") != str(expected):
+            raise ReflectError(f"git does not use {self.path} as its own repository; move it away")
 
     def _create(self, url: str) -> None:
         try:
-            self._run(["git", "clone", url, str(self.path)], NETWORK_SECONDS)
-            (self.path / ".git" / MARKER).write_text("made by reflect\n", encoding="utf-8")
+            self._run([], "clone", url, str(self.path), timeout=NETWORK_SECONDS)
+            (self._git_dir / MARKER).write_text("made by reflect\n", encoding="utf-8")
         except BaseException:
             # Nothing was at this path a moment ago, so what is there now is ours.
             shutil.rmtree(self.path, ignore_errors=True)
@@ -72,7 +88,7 @@ class PublishClone:
         }
         for key in ("user.name", "user.email"):
             # The identity of the checkout, which its owner chose for this repository.
-            value = self._run(["git", "-C", str(self._config.root), "config", key], 60).strip()
+            value = self._run(["-C", str(self._config.root)], "config", key).strip()
             if not value:
                 raise ReflectError(f"git {key} is not set in the checkout")
             settings[key] = value
@@ -84,11 +100,10 @@ class PublishClone:
         url = f"https://github.com/{self._config.clog_repo}.git"
         if not self.path.exists() and not self.path.is_symlink():
             self._create(url)
-        if not (self.path / ".git" / MARKER).is_file():
-            raise ReflectError(f"{self.path} is not a clone the sweep made; move it away")
+        self._confirm()
         # The run lock is held, so a lock file is left from a git that was killed.
         for lock in ("index.lock", "HEAD.lock", "refs/heads/main.lock"):
-            (self.path / ".git" / lock).unlink(missing_ok=True)
+            (self._git_dir / lock).unlink(missing_ok=True)
         self._configure(url)
         self._git("fetch", "origin", timeout=NETWORK_SECONDS)
         # The reset comes first: a commit the hooks refused leaves its entry in the
