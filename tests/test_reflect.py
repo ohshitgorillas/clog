@@ -1199,6 +1199,24 @@ class PublishTests(PublishCase):
         self.assert_failed_clean("leads out of the state folder")
         self.assertTrue((elsewhere / "work.txt").exists())
 
+    def test_lock_files_of_a_killed_git_are_removed(self) -> None:
+        self.runner.git_results = {"push": ["down", "down"]}
+        self.sweep()
+        git_dir = self.clone / ".git"
+        locks = ["index.lock", "config.lock", "refs/remotes/origin/main.lock"]
+        kept = ["objects/pack/x.lock", "config"]
+        for name in locks + kept:
+            (git_dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (git_dir / name).write_text("", encoding="utf-8")
+        # Not before the folder has proved to be the clone.
+        self.runner.git_dir = str(self.base / ".git")
+        self.assertEqual(self.run_main()[0], 1)
+        self.assertTrue(all((git_dir / name).exists() for name in locks + kept))
+        self.runner.git_dir = None
+        self.assertIn("published: ", self.sweep())
+        self.assertFalse(any((git_dir / name).exists() for name in locks))
+        self.assertTrue(all((git_dir / name).exists() for name in kept))
+
     def test_failed_clone_can_be_tried_again(self) -> None:
         self.runner.git_results = {"clone": ["no network"]}
         self.assert_failed_clean("git clone failed: no network")

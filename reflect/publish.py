@@ -111,9 +111,10 @@ class PublishClone:
         if not self.path.exists() and not self.path.is_symlink():
             self._create(url)
         self._confirm()
-        # The run lock is held, so a lock file is left from a git that was killed.
-        for lock in ("index.lock", "HEAD.lock", "refs/heads/main.lock"):
-            (self._git_dir / lock).unlink(missing_ok=True)
+        # The run lock is held, so any lock file is left from a git that was killed.
+        for lock in list(self._git_dir.rglob("*.lock")):
+            if lock.relative_to(self._git_dir).parts[0] != "objects":
+                lock.unlink()
         self._configure(url)
         self._git("fetch", "origin", timeout=NETWORK_SECONDS)
         # The reset comes first: a commit the hooks refused leaves its entry in the
