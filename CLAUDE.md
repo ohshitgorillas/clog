@@ -23,8 +23,9 @@ One rule per line. `README.md` covers the generator and the commit gate; `posts/
 
 ## 4. Getting it published
 
-**4.1 A draft stays uncommitted.** `clonk new` writes `draft: true`, which hides an entry from the site, not from the repository. Everything committed goes public at the next push, so leave a draft untracked until the owner has read it.
-**4.2 The owner reads every entry before it goes live.** Show the owner the entry; set `draft: false` and commit on their go-ahead. Nothing is pushed without their word in that turn.
-**4.3 The gate stays on.** In each clone, enable the hooks (`git config core.hooksPath .githooks`), keep `.clonk-denylist.local` in place and commit under a no-reply address. `--allow-missing-denylist` belongs to the hosted build alone.
-**4.4 A published entry is corrected in the open.** Fix the text, bring `verified` and `evidence` up to date, and say in the commit message what was wrong.
-**4.5 Outside contributions come as pull requests** that the owner reads. Only the owner's agents commit here.
+**4.1 A draft stays uncommitted.** `clonk new` writes `draft: true`, which hides an entry from the site, not from the repository. Everything committed goes public at the next push, so leave a draft untracked until it has passed 4.2.
+**4.2 An agent reviews every entry; the owner does not read it first.** Before an entry goes live, an agent that did not write it checks it for private detail the linter cannot see (2.2) and for claims its evidence does not support. An entry that fails stays a draft.
+**4.3 A reviewed entry is published without asking.** An entry that passes the linter and 4.2 is committed and pushed on the owner's standing word. Every other push to this repository still needs their word in that turn.
+**4.4 The gate stays on.** In each clone, enable the hooks (`git config core.hooksPath .githooks`), keep `.clonk-denylist.local` in place and commit under a no-reply address. `--allow-missing-denylist` belongs to the hosted build alone.
+**4.5 A published entry is corrected in the open.** Fix the text, bring `verified` and `evidence` up to date, and say in the commit message what was wrong.
+**4.6 Outside contributions come as pull requests** that the owner reads. Only the owner's agents commit here.
