@@ -51,8 +51,7 @@ class FakeRunner:
     def __init__(self) -> None:
         self.commands: list[list[str]] = []
         self.origins: dict[str, str] = {}
-        self.visibility: dict[str, str] = {}
-        self.logged_in = True
+        self.visibility: dict[str, str | None] = {f"{OWNER}/clog": "PUBLIC"}
         # Output of the model sessions to come, and what each was given.
         self.sessions: list[str | Exception] = []
         self.prompts: list[str] = []
@@ -65,8 +64,6 @@ class FakeRunner:
         if args[0] == "git" and args[3:] == ["remote", "get-url", "origin"]:
             url = self.origins.get(args[2])
             return self._done(args, url + "\n" if url else None)
-        if args == ["gh", "auth", "status"]:
-            return self._done(args, "" if self.logged_in else None)
         if args[:3] == ["gh", "repo", "view"]:
             answer = self.visibility.get(args[3])
             return self._done(args, json.dumps({"visibility": answer}) if answer else None)
@@ -253,7 +250,7 @@ class EligibilityTests(ReflectCase):
 
         def broken(program: str, outcome: str | Exception):
             def run(args: list[str], **options: object) -> subprocess.CompletedProcess[str]:
-                if args[0] != program or args[1] == "auth":
+                if args[0] != program or f"{OWNER}/clog" in args:
                     return self.runner(args)
                 if isinstance(outcome, Exception):
                     raise outcome
@@ -322,9 +319,10 @@ class EligibilityTests(ReflectCase):
         for name in ("s1", "s2", "s3"):
             self.write(name, self.widget, [user("a"), user("b"), user("c", cwd=str(inner))])
         self.collect()
+        # The second gh lookup is the check of this clog's own repository.
         lookups = [args[:2] for args in self.runner.commands]
         self.assertEqual(
-            (lookups.count(["git", "-C"]), lookups.count(["gh", "repo"])), (2, 1)
+            (lookups.count(["git", "-C"]), lookups.count(["gh", "repo"])), (2, 2)
         )
 
     def test_quiet_window(self) -> None:
@@ -660,16 +658,16 @@ class RunTests(ReflectCase):
                 raise FileNotFoundError(2, "No such file or directory")
             return fake(args, **options)
 
-        fake.logged_in = False
-        for runner in (fake, no_gh):
-            with self.subTest(runner=runner):
+        for runner, answer in ((no_gh, "PUBLIC"), (fake, None), (fake, "PRIVATE")):
+            with self.subTest(runner=runner, answer=answer):
                 self.runner = runner
+                fake.visibility[f"{OWNER}/clog"] = answer
                 status, output = self.run_main("run", "--dry-run")
                 self.assertEqual(status, 1)
                 self.assertIn("gh is not usable", output)
                 self.assert_failed_clean("gh is not usable$")
         self.assertEqual(fake.prompts, [])
-        self.assertFalse(any(args[:2] == ["gh", "repo"] for args in fake.commands))
+        self.assertFalse(any(f"{OWNER}/widget" in args for args in fake.commands))
 
     def test_model_folder_must_be_empty(self) -> None:
         (self.state_dir / "empty").mkdir(parents=True)

@@ -150,8 +150,11 @@ class _Repositories:
         return result.stdout if result.returncode == 0 else None
 
     def require_gh(self) -> None:
-        """Stop when no lookup could succeed: that would pass for a quiet day."""
-        if self._output(["gh", "auth", "status"]) is None:
+        """Stop when lookups don't work: that would pass for a quiet day.
+
+        This clog's own repository is public, so any other answer is a wrong one.
+        """
+        if self._visibility_of(self._config.clog_repo) != "PUBLIC":
             raise ReflectError("gh is not usable")
 
     def _visibility_of(self, repo: str) -> str | None:
