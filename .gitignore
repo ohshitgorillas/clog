@@ -5,6 +5,9 @@ dist/
 .clonk-denylist.local
 .env.deploy.local
 
+# Local settings of the reflection sweep (never commit)
+.clog-reflect.local.toml
+
 # Python
 .venv/
 __pycache__/

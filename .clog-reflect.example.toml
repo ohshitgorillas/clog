@@ -1,0 +1,37 @@
+# Settings of the daily reflection sweep (python -m reflect) for one machine.
+# Copy to `.clog-reflect.local.toml` (which is gitignored) and keep only the
+# keys that differ: every value below is the default, except `deliver_dir` and
+# `owners`.  An unknown key or a value of the wrong type stops the run.
+
+# Where Claude Code keeps its transcripts: <project>/<session>.jsonl.
+transcripts_dir = "~/.claude/projects"
+
+# Position, lock, run log and the empty folder the model is started in.
+state_dir = "~/.local/state/clog-reflect"
+
+# Folder that receives a copy of each draft under a review header.
+# Default "": drafts are written to posts/ only.
+deliver_dir = "~/clog-drafts"
+
+# The Claude Code command and the model it is asked for.
+claude_bin = "claude"
+model = "opus"
+
+# GitHub owners whose public repositories may be read, in any letter case.
+# Default: the owner in `source_repo` in site.toml.
+owners = ["example-owner"]
+
+# A transcript modified more recently than this is left for a later run.
+quiet_minutes = 60
+
+# On the first run, transcripts older than this count as already read.
+first_run_days = 7
+
+# Longest excerpt item, in characters; the rest of a longer one is cut off.
+max_item_chars = 2000
+
+# Most excerpt bytes from one session (its latest items win) and from one run
+# (the oldest sessions go first, the others wait).  The first must not exceed
+# the second.
+max_session_bytes = 60000
+max_run_bytes = 240000
