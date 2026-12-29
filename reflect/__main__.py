@@ -98,6 +98,40 @@ def _set_waiting(config: Config, slug: str, entry: Waiting | None) -> None:
     save_waiting(config.state_dir, waiting)
 
 
+def _positions(config: Config) -> dict[str, int] | None:
+    """Return the stored positions, with those a killed run had no time to store.
+
+    The material of an entry that passed review is settled, published or not:
+    read again, it could become a second entry about the same event.
+    """
+    positions = load_positions(config.state_dir)
+    for slug, entry in load_waiting(config.state_dir).items():
+        if entry.settles and (config.drafts_dir / f"{slug}.md").is_file():
+            positions = {**(positions or {}), **entry.settles}
+    return positions
+
+
+def _store_settled(config: Config, positions: dict[str, int]) -> None:
+    """Store the positions, and then clear them from the records that carried them.
+
+    In this order a kill at any point leaves them in one place at least.  A
+    record must not keep them: later runs move on, and they would be set back.
+    """
+    save_positions(config.state_dir, positions)
+    waiting = load_waiting(config.state_dir)
+    if any(entry.settles for entry in waiting.values()):
+        cleared = {slug: replace(entry, settles={}) for slug, entry in waiting.items()}
+        save_waiting(config.state_dir, cleared)
+
+
+def _recover_positions(config: Config) -> dict[str, int] | None:
+    """Finish what a killed run left undone, and return the stored positions."""
+    positions = _positions(config)
+    if positions is not None and any(e.settles for e in load_waiting(config.state_dir).values()):
+        _store_settled(config, positions)
+    return positions
+
+
 def _publish(config: Config, clone: PublishClone, tally: Tally, post: Post, entry: Waiting) -> None:
     """Publish an entry that is recorded as waiting, or leave it so for the next run.
 
@@ -155,6 +189,7 @@ def _propose(
     config: Config,
     runner: Runner,
     clone: PublishClone,
+    before: dict[str, int] | None,
     sweep: Sweep,
     tally: Tally,
     written: list[Path],
@@ -181,8 +216,11 @@ def _propose(
     deliver(config, candidate, post, findings, review, written)
     if config.publish and review.passed and not findings:
         entry = Waiting(post.sha256, review.model, False)
-        _set_waiting(config, post.slug, entry)
+        known = before or {}
+        settles = {key: end for key, end in sweep.positions.items() if known.get(key) != end}
+        _set_waiting(config, post.slug, replace(entry, settles=settles))
         written.clear()  # The record needs the draft, so a later error must not take it.
+        _store_settled(config, sweep.positions)
         _publish(config, clone, tally, post, entry)
         return
     held_by = [f"privacy check: {count_findings(findings)}"] if findings else []
@@ -197,11 +235,12 @@ def _run(config: Config, runner: Runner, *, include_clog: bool) -> int:
     failed = False
     with run_lock(config.state_dir):
         try:
+            before = _recover_positions(config)
             if config.publish:
                 _retry_waiting(config, clone, tally)
             sweep = collect(
                 config,
-                load_positions(config.state_dir),
+                before,
                 runner,
                 now=time.time(),
                 include_clog=include_clog,
@@ -209,7 +248,7 @@ def _run(config: Config, runner: Runner, *, include_clog: bool) -> int:
             tally.sessions = len(sweep.taken)
             tally.excerpt_bytes = _size(sweep.taken)
             with _removed_on_error() as written:
-                _propose(config, runner, clone, sweep, tally, written)
+                _propose(config, runner, clone, before, sweep, tally, written)
                 save_positions(config.state_dir, sweep.positions)
         except Exception as exc:  # Nobody is watching: whatever it is, log it.
             tally.outcomes.append(f"error: {one_line(str(exc))[:300] or type(exc).__name__}")
@@ -232,6 +271,7 @@ def _submit(config: Config, runner: Runner, file: Path) -> int:
     clone = PublishClone(config, runner)
     kept = config.drafts_dir / f"{post.slug}.md"
     with run_lock(config.state_dir):
+        _recover_positions(config)  # Before a new record can replace an old one.
         if kept.exists() and not kept.samefile(file):
             raise ReflectError(f"another draft has this slug: {kept}")
         if config.publish and post.slug in taken_slugs(load_posts(clone.prepare())):
@@ -267,7 +307,7 @@ def _submit(config: Config, runner: Runner, file: Path) -> int:
 def _dry_run(config: Config, runner: Runner, *, include_clog: bool) -> int:
     sweep = collect(
         config,
-        load_positions(config.state_dir),
+        _positions(config),
         runner,
         now=time.time(),
         include_clog=include_clog,

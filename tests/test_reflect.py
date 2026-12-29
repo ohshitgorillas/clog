@@ -1233,7 +1233,8 @@ class PublishTests(PublishCase):
 
     def test_entry_stays_published_when_the_run_fails_later(self) -> None:
         self.answer(CANDIDATE, DRAFT, PASS)
-        with mock.patch("reflect.__main__.save_positions", side_effect=OSError("disk full")):
+        results = [None, OSError("disk full")]  # The write before the push, and the last one.
+        with mock.patch("reflect.__main__.save_positions", side_effect=results):
             self.assertEqual(self.run_main()[0], 1)
         self.assertRegex(self.log()[-1], "published: widget-fast-strict; error: disk full$")
         self.assertIn("published https://", self.status_line())
@@ -1257,22 +1258,59 @@ class PublishTests(PublishCase):
                     self.runner.remote[self.name] = draft.read_text("utf-8").replace(
                         "draft: true", "draft: false"
                     )
-                # No position was saved, so the sweep also reads the material again.
-                line = self.sweep({"verdict": "NO_POST"})
-                self.assertTrue(line.endswith("published: widget-fast-strict; no-post"), line)
+                # The material is settled: no model is asked about it again.
+                line = self.sweep()
+                self.assertTrue(
+                    line.endswith("model_calls=0 published: widget-fast-strict; no-material"), line
+                )
                 self.assertEqual(len(self.runner.pushed), 0 if landed else 1)
                 self.assertEqual((load_waiting(self.state_dir), self.new_posts()), ({}, []))
                 self.assertIn("published https://", self.status_line())
                 for path in self.delivered():
                     path.unlink()
 
-    def test_error_after_a_failed_push_keeps_draft_and_record(self) -> None:
-        self.runner.git_results = {"push": ["down", "down"]}
+    def test_killed_run_and_failed_retry_yield_no_second_draft(self) -> None:
+        # Killed during the push, and between the writes of the record and the positions.
+        in_push = {"push": [KeyboardInterrupt()]}
+        for results, patched in ((in_push, None), ({}, KeyboardInterrupt()), ({}, OSError("full"))):
+            with self.subTest(results=results, patched=patched):
+                for path in (*self.state_dir.glob("*.json"), *self.new_posts(), *self.delivered()):
+                    path.unlink()
+                self.runner.prompts.clear()
+                self.runner.git_results = results
+                self.answer(CANDIDATE, DRAFT, PASS)
+                with contextlib.ExitStack() as stack:
+                    if patched:
+                        stack.enter_context(
+                            mock.patch("reflect.__main__.save_positions", side_effect=patched)
+                        )
+                    if not isinstance(patched, OSError):
+                        stack.enter_context(self.assertRaises(KeyboardInterrupt))
+                    self.run_main()
+                self.assertEqual(load_positions(self.state_dir) is None, patched is not None)
+                self.assertIn("\n0 eligible", "\n" + self.run_main("run", "--dry-run")[1])
+                self.runner.git_results = {"push": ["down", "down"]}
+                self.assertRegex(
+                    self.sweep(), "model_calls=0 waiting: widget-fast-strict: .*; no-material$"
+                )
+                self.assertEqual(len(self.runner.prompts), 3)
+                self.assertEqual([path.name for path in self.new_posts()], [self.name])
+                self.assertEqual(len(self.delivered()), 1)
+                record = load_waiting(self.state_dir)["widget-fast-strict"]
+                self.assertEqual((record.attempts, record.settles), (1, {}))
+                size = self.transcript.stat().st_size
+                self.assertEqual(
+                    load_positions(self.state_dir), {str(self.transcript): size}
+                )
+        self.assertEqual(self.runner.pushed, [])
+
+    def test_settled_material_is_read_again_when_its_draft_is_gone(self) -> None:
         self.answer(CANDIDATE, DRAFT, PASS)
         with mock.patch("reflect.__main__.save_positions", side_effect=OSError("disk full")):
-            self.assertEqual(self.run_main()[0], 1)
-        self.assertEqual([path.stem for path in self.new_posts()], [*load_waiting(self.state_dir)])
-        self.assertEqual(len(self.delivered()), 1)
+            self.run_main()
+        (draft,) = self.new_posts()
+        draft.unlink()
+        self.assertTrue(self.sweep({"verdict": "NO_POST"}).endswith("no-post"))
 
     def test_error_before_the_record_removes_the_draft(self) -> None:
         with mock.patch("reflect.__main__.save_waiting", side_effect=OSError("disk full")):
