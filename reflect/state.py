@@ -41,6 +41,7 @@ class Waiting:
     sha256: str  # Of the reviewed text; any other text has not been reviewed.
     model: str
     submitted: bool
+    attempts: int = 0  # Failed so far.
 
 
 def load_waiting(state_dir: Path) -> dict[str, Waiting]:
@@ -53,8 +54,8 @@ def load_waiting(state_dir: Path) -> dict[str, Waiting]:
         return {}
     except (ValueError, TypeError, AttributeError) as exc:
         raise ReflectError(f"{path}: expected records of waiting entries") from exc
-    if not all(SLUG_RE.fullmatch(slug) for slug in entries):
-        raise ReflectError(f"{path}: a slug is not valid")
+    if not all(SLUG_RE.fullmatch(s) and type(e.attempts) is int for s, e in entries.items()):
+        raise ReflectError(f"{path}: a slug or a count of attempts is not valid")
     return entries
 
 

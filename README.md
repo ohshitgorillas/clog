@@ -88,7 +88,7 @@ Eligibility is decided when the sweep reads a record, and no record is read twic
 
 **Publishing.**  Off by default, and then nothing is committed or pushed anywhere.  With `publish = true`, an entry with no finding and a `PASS` goes live without a person reading it first: the sweep sets `draft: false`, commits the entry and pushes it to `origin/main` through `gh`'s login.  It does that in a clone of its own, `<state_dir>/publish-clone`, which it resets to `origin/main` before each use.  The checkout it runs from is only read, since other sessions may have it on any branch with work in progress.  The clone has the commit gate on, with the checkout's denylist and commit identity.
 
-When the gate refuses the commit or the push fails, the entry waits as a draft, and its delivered copy says why.  Each later run tries again before it does anything else, as long as the draft is still exactly the text that was reviewed; an edited one no longer waits, and has to be submitted.
+When the gate refuses the commit or the push fails, the entry waits as a draft, and its delivered copy says why.  Each later run tries again before it does anything else, as long as the draft is still exactly the text that was reviewed; an edited one no longer waits, and has to be submitted.  After five failed tries the sweep gives up: the entry stays a draft, and the delivered copy and the run log give the last reason.
 
 ```bash
 # Lint and review a draft written by hand or edited, and publish it when it passes

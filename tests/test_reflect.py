@@ -1080,6 +1080,25 @@ class PublishTests(PublishCase):
         self.assertIn("published https://", self.status_line())
         self.assertTrue(self.sweep().endswith("model_calls=0 no-material"))
 
+    def test_five_failed_attempts_are_the_last(self) -> None:
+        for attempt in range(1, 6):
+            self.runner.git_results = {"commit": [f"refused, time {attempt}"]}
+            line = self.sweep()
+            if attempt < 5:
+                self.assertIn("waiting: widget-fast-strict: git commit failed: refused", line)
+                self.assertEqual(
+                    load_waiting(self.state_dir)["widget-fast-strict"].attempts, attempt
+                )
+        why = "git commit failed: refused, time 5"
+        self.assertIn(f"gave up: widget-fast-strict: {why}", line)
+        self.assertEqual(self.status_line(), f"- Status: gave up publishing: {why}")
+        self.assertEqual(load_waiting(self.state_dir), {})
+        self.runner.commands.clear()
+        self.assertTrue(self.sweep().endswith(" no-material"))
+        self.assertEqual((self.steps(), self.runner.pushed), ([], []))
+        (draft,) = self.new_posts()
+        self.assertTrue(parse_post(draft).draft)
+
     def test_waiting_entry_is_dropped_when_its_file_changed(self) -> None:
         for change in ("edit", "damage", "delete"):
             with self.subTest(change=change):

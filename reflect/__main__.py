@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import datetime as _dt
 from pathlib import Path
 import sys
@@ -41,6 +41,7 @@ from .state import (
 
 ROOT = Path(__file__).resolve().parent.parent
 STATUS_LINES = 10
+MAX_PUBLISH_ATTEMPTS = 5
 
 
 @dataclass
@@ -89,7 +90,10 @@ def _removed_on_error() -> Iterator[list[Path]]:
 
 
 def _publish(config: Config, clone: PublishClone, tally: Tally, post: Post, entry: Waiting) -> bool:
-    """Publish a reviewed entry, or leave its draft waiting for the next run."""
+    """Publish a reviewed entry, or leave its draft waiting for the next run.
+
+    After the last attempt it stays a draft that nothing tries to publish.
+    """
     waiting = load_waiting(config.state_dir)
     credit = (
         f"Reviewed by the reflection sweep's reviewer ({entry.model})."
@@ -97,12 +101,18 @@ def _publish(config: Config, clone: PublishClone, tally: Tally, post: Post, entr
         else f"Drafted and reviewed by the unattended reflection sweep ({entry.model})."
     )
     why = try_publish(clone, post.slug, post.raw_text, credit)
+    entry = replace(entry, attempts=entry.attempts + 1)
     if why is None:
         tally.outcomes.append(f"published: {post.slug}")
         status = f"published https://{config.site_host}/posts/{post.slug}/"
         if waiting.pop(post.slug, None):
             save_waiting(config.state_dir, waiting)
         (config.drafts_dir / f"{post.slug}.md").unlink(missing_ok=True)
+    elif entry.attempts >= MAX_PUBLISH_ATTEMPTS:
+        tally.outcomes.append(f"gave up: {post.slug}: {why}")
+        status = f"gave up publishing: {why}"
+        waiting.pop(post.slug, None)
+        save_waiting(config.state_dir, waiting)
     else:
         tally.outcomes.append(f"waiting: {post.slug}: {why}")
         status = f"waiting to publish: {why}"
