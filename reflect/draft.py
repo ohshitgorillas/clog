@@ -1,4 +1,4 @@
-"""Step two: have the entry written, build its file and deliver a copy.
+"""Step two: have the entry written and build its file; also the review copy.
 
 The model supplies wording only.  File names, frontmatter keys and every value
 a reader relies on (draft state, date, author, provenance) are set here.
@@ -11,7 +11,7 @@ import datetime as _dt
 from pathlib import Path
 import re
 import socket
-from typing import Any
+from typing import TYPE_CHECKING, Any, Iterable
 
 from clonk.frontmatter import SLUG_RE, Post, parse_post
 from clonk.linter import IGNORE_DIRECTIVE_RE, lint_text, load_denylist
@@ -21,6 +21,9 @@ from .config import Config
 from .gate import Candidate, Evidence
 from .model import Ask, answer_schema, untrusted
 from .sessions import clean_text
+
+if TYPE_CHECKING:
+    from .review import Review
 
 KINDS = ("postmortem", "field-note", "skill", "pattern")
 CONTEXT_SEQS = 15
@@ -82,21 +85,21 @@ def _labels(values: list[str]) -> str:
     return "[" + ", ".join(_quoted(value) for value in dict.fromkeys(kept)) + "]"
 
 
-def _delivery_path(config: Config, slug: str, today: _dt.date) -> Path | None:
-    return config.deliver_dir / f"{today}-{slug}.md" if config.deliver_dir else None
+def _delivery_path(config: Config, slug: str, date: _dt.date | str) -> Path | None:
+    return config.deliver_dir / f"{date}-{slug}.md" if config.deliver_dir else None
 
 
 def _unique_slug(config: Config, wanted: str, posts: list[Post], today: _dt.date) -> str:
     base = re.sub(r"[^a-z0-9]+", "-", wanted.lower()).strip("-")
     base = base[:MAX_SLUG_CHARS].strip("-") or "untitled"
     used = {post.slug for post in posts}
+    used |= {post.bundle_dir.name if post.bundle_dir else post.source_path.stem for post in posts}
     slug, number = base, 1
     while True:
         delivered = _delivery_path(config, slug, today)
         if (
             slug not in used
-            and not (config.posts_dir / f"{slug}.md").exists()
-            and not (config.posts_dir / slug).exists()
+            and not (config.drafts_dir / f"{slug}.md").exists()
             and not (delivered and delivered.exists())
         ):
             break
@@ -107,18 +110,22 @@ def _unique_slug(config: Config, wanted: str, posts: list[Post], today: _dt.date
     return slug
 
 
+def excerpt_window(candidate: Candidate) -> list[dict[str, Any]]:
+    """Return the items around the event and the correction, for the writer and the reviewer."""
+    centers = (candidate.event.item.seq, candidate.correction.item.seq)
+    return [
+        asdict(item)
+        for item in candidate.session.items
+        if any(abs(item.seq - center) <= CONTEXT_SEQS for center in centers)
+    ]
+
+
 def request_draft(ask: Ask, config: Config, candidate: Candidate) -> tuple[dict[str, Any], str]:
     """Return the model's checked fields and the model id."""
 
     def described(evidence: Evidence) -> dict[str, Any]:
         return {"seq": evidence.item.seq, "role": evidence.item.role, "quote": evidence.quote}
 
-    centers = (candidate.event.item.seq, candidate.correction.item.seq)
-    nearby = [
-        asdict(item)
-        for item in candidate.session.items
-        if any(abs(item.seq - center) <= CONTEXT_SEQS for center in centers)
-    ]
     facts = {
         "repository": candidate.event.item.repo,
         "session_id": candidate.session.session_id,
@@ -130,7 +137,10 @@ def request_draft(ask: Ask, config: Config, candidate: Candidate) -> tuple[dict[
     }
     rules = (config.root / "CLAUDE.md").read_text(encoding="utf-8")
     user = "\n\n".join(
-        [untrusted("untrusted_candidate", facts), untrusted("untrusted_excerpts", nearby)]
+        [
+            untrusted("untrusted_candidate", facts),
+            untrusted("untrusted_excerpts", excerpt_window(candidate)),
+        ]
     )
     fields, model = ask(INSTRUCTION + rules, user, SCHEMA)
     if (
@@ -153,7 +163,7 @@ def write_draft(
     today: _dt.date,
     written: list[Path],
 ) -> Post:
-    """Write `posts/<slug>.md`; `written` learns of the file as soon as it exists."""
+    """Write `<state_dir>/drafts/<slug>.md`; `written` learns of the file as soon as it exists."""
     slug = _unique_slug(config, fields["slug"], posts, today)
     author = f"{one_line(model)} (Claude Code, unattended reflection sweep)"
     evidence = f"{EVIDENCE_PREFIX} {one_line(fields['evidence'])}".strip()
@@ -173,9 +183,10 @@ evidence: {_quoted(evidence)}
 
 {_plain(fields["body_markdown"]).strip()}
 """
-    path = config.posts_dir / f"{slug}.md"
-    if path.resolve().parent != config.posts_dir.resolve():
-        raise ReflectError("the draft's path is outside the posts folder")
+    config.drafts_dir.mkdir(parents=True, exist_ok=True)
+    path = config.drafts_dir / f"{slug}.md"
+    if path.resolve().parent != config.drafts_dir.resolve():
+        raise ReflectError("the draft's path is outside the drafts folder")
     # "x": never write over a file, or through a link, that is already there.
     with path.open("x", encoding="utf-8") as handle:
         written.append(path)
@@ -199,25 +210,35 @@ def privacy_findings(config: Config, post: Post) -> list[str]:
     return findings
 
 
+def _with_details(summary: str, details: Iterable[str]) -> str:
+    return summary + "".join(f"\n  - {detail}" for detail in details)
+
+
+def count_findings(findings: list[str]) -> str:
+    return f"{len(findings)} finding{'' if len(findings) == 1 else 's'}"
+
+
 def deliver(
-    config: Config, candidate: Candidate, post: Post, today: _dt.date, written: list[Path]
+    config: Config,
+    candidate: Candidate,
+    post: Post,
+    findings: list[str],
+    review: Review,
+    written: list[Path],
 ) -> None:
     """Copy the draft under a review header into the delivery folder, if there is one."""
-    path = _delivery_path(config, post.slug, today)
+    path = _delivery_path(config, post.slug, post.date)
     if path is None:
         return
-    findings = privacy_findings(config, post)
-    plural = "" if len(findings) == 1 else "s"
-    check = f"{len(findings)} finding{plural}" + "".join(f"\n  - {finding}" for finding in findings)
     header = f"""# Review: {post.title}
 
 - Machine: {socket.gethostname()}
 - Repository: {candidate.event.item.repo} (public)
 - Session: {one_line(candidate.session.session_id)}
-- Privacy check: {check}
+- Privacy check: {_with_details(count_findings(findings), findings)}
+- Review: {_with_details("PASS" if review.passed else "FAIL", review.reasons)}
+- Status: draft
 - Draft: {post.source_path}
-
-To publish: tell an agent working in the clog folder "publish {post.slug}"
 """
     path.parent.mkdir(parents=True, exist_ok=True)
     write_atomic(path, f"{header}\n---\n{post.raw_text}")

@@ -13,9 +13,18 @@ from typing import Any, Iterator
 
 from . import ReflectError, Runner, run_command
 from .config import Config, load_config
-from .draft import deliver, one_line, request_draft, write_draft
+from .draft import (
+    count_findings,
+    deliver,
+    excerpt_window,
+    one_line,
+    privacy_findings,
+    request_draft,
+    write_draft,
+)
 from .gate import Dropped, find_candidate, load_posts
 from .model import ask_model
+from .review import review_draft
 from .sessions import Session, Sweep, collect
 from .state import load_positions, run_lock, save_positions
 
@@ -49,7 +58,7 @@ def _removed_on_error() -> Iterator[list[Path]]:
 def _propose(
     config: Config, runner: Runner, sweep: Sweep, tally: Tally, written: list[Path]
 ) -> str:
-    """Take the two model steps and return the outcome for the log."""
+    """Take the three model steps and return the outcome for the log."""
 
     def ask(system: str, user: str, schema: dict[str, Any]) -> tuple[dict[str, Any], str]:
         tally.model_calls += 1
@@ -67,8 +76,13 @@ def _propose(
     fields, model = request_draft(ask, config, candidate)
     today = _dt.date.today()
     post = write_draft(config, fields, model, posts, today, written)
-    deliver(config, candidate, post, today, written)
-    return f"draft: {post.slug}"
+    findings = privacy_findings(config, post)
+    review = review_draft(ask, post, [candidate.event.item.repo], excerpt_window(candidate))
+    deliver(config, candidate, post, findings, review, written)
+    held_by = [f"privacy check: {count_findings(findings)}"] if findings else []
+    if not review.passed:
+        held_by.append(f"review failed: {' '.join(review.reasons)}")
+    return ": ".join([f"draft: {post.slug}", *held_by])
 
 
 def _run(config: Config, runner: Runner, *, include_clog: bool) -> int:

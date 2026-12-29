@@ -16,6 +16,7 @@ DEFAULTS: dict[str, Any] = {
     "transcripts_dir": "~/.claude/projects",
     "state_dir": "~/.local/state/clog-reflect",
     "deliver_dir": "",
+    "publish": False,
     "claude_bin": "claude",
     "model": "opus",
     "owners": [],
@@ -42,6 +43,7 @@ class Config:
     transcripts_dir: Path
     state_dir: Path
     deliver_dir: Path | None
+    publish: bool
     claude_bin: str
     model: str
     owners: frozenset[str]
@@ -50,6 +52,11 @@ class Config:
     max_item_chars: int
     max_session_bytes: int
     max_run_bytes: int
+
+    @property
+    def drafts_dir(self) -> Path:
+        """Drafts stay out of the checkout, which other sessions are working in."""
+        return self.state_dir / "drafts"
 
 
 def parse_github_url(url: str) -> tuple[str, str] | None:
@@ -85,7 +92,7 @@ def load_config(root: Path) -> Config:
             raise ReflectError(
                 f"{CONFIG_FILE}: {key!r} must be of type {type(DEFAULTS[key]).__name__}"
             )
-        if isinstance(value, int) and value <= 0:
+        if type(value) is int and value <= 0:
             raise ReflectError(f"{CONFIG_FILE}: {key!r} must be greater than 0")
         if isinstance(value, str) and not value and key != "deliver_dir":
             raise ReflectError(f"{CONFIG_FILE}: {key!r} must not be empty")
@@ -109,6 +116,7 @@ def load_config(root: Path) -> Config:
         transcripts_dir=_absolute("transcripts_dir", raw["transcripts_dir"]),
         state_dir=_absolute("state_dir", raw["state_dir"]),
         deliver_dir=_absolute("deliver_dir", raw["deliver_dir"]) if raw["deliver_dir"] else None,
+        publish=raw["publish"],
         claude_bin=str(Path(raw["claude_bin"]).expanduser()),
         model=raw["model"],
         owners=frozenset(owner.lower() for owner in raw["owners"] or [clog[0]]),

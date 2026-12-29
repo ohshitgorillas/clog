@@ -6,12 +6,16 @@
 # Where Claude Code keeps its transcripts: <project>/<session>.jsonl.
 transcripts_dir = "~/.claude/projects"
 
-# Position, lock, run log and the empty folder the model is started in.
+# Position, lock, run log, drafts and the empty folder the model is started in.
 state_dir = "~/.local/state/clog-reflect"
 
 # Folder that receives a copy of each draft under a review header.
-# Default "": drafts are written to posts/ only.
+# Default "": drafts stay in <state_dir>/drafts only.
 deliver_dir = "~/clog-drafts"
+
+# Commit and push an entry that has no privacy finding and passes the review
+# step.  No person reads it first.  false keeps every entry a draft.
+publish = false
 
 # The Claude Code command and the model it is asked for.
 claude_bin = "claude"
