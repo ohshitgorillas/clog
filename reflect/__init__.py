@@ -1,8 +1,12 @@
-"""reflect: an unattended daily sweep that proposes clog entries.
+"""reflect: an unattended daily sweep that proposes, reviews and publishes clog entries.
 
 It reads recent Claude Code transcripts of the owner's public repositories,
-asks a model without tools whether an event in them deserves an entry, and
-writes at most one hidden draft per run.  It never commits or publishes.
+asks a model without tools whether an event in them deserves an entry, drafts
+at most one per run and has it reviewed by a session that did not write it.
+
+With `publish = true` an entry that passes the privacy linter and the review is
+committed and pushed from a clone the sweep owns; otherwise nothing is.  The
+checkout it runs from is only read, never committed to.
 """
 
 from __future__ import annotations

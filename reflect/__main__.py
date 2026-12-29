@@ -291,7 +291,7 @@ def main(
     argv: list[str] | None = None, *, root: Path = ROOT, runner: Runner = run_command
 ) -> int:
     parser = argparse.ArgumentParser(
-        prog="reflect", description="Propose clog entries from recent agent sessions."
+        prog="reflect", description="Propose, review and publish clog entries from recent agent sessions."
     )
     sub = parser.add_subparsers(dest="command", required=True)
     p_run = sub.add_parser("run", help="Read what is new and draft at most one entry.")
