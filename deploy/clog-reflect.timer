@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the clog's reflection sweep once a day
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

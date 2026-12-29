@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Replace __CLOG_DIR__ and __HOME__ with absolute paths; launchd expands neither ~ nor $HOME. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>clog-reflect</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__CLOG_DIR__/scripts/reflect-daily.sh</string>
+  </array>
+  <!-- launchd's own PATH leaves out the folders Homebrew installs gh into. -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>12</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/clog-reflect.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/clog-reflect.log</string>
+</dict>
+</plist>

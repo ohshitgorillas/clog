@@ -63,6 +63,64 @@ A binary file cannot be text-linted, so the lint refuses it until someone has in
 
 A `draft: true` post is hidden from the built site, not from the repository: leave a draft uncommitted until it has been reviewed.
 
+## Daily reflection sweep
+
+`reflect/` looks once a day, with nobody watching, for something worth an entry in recent agent work, and drafts at most one.  The design follows [Prompting and activating agents to decide what to clog](https://clog.mgomez.ch/posts/prompting-and-activating-agents-for-clogging/) on clog.mgomez.ch.  "Nothing to post" is the usual outcome.
+
+```bash
+# Count the eligible sessions and their excerpt bytes; calls no model, changes nothing
+python3 -m reflect run --dry-run
+
+# One run; add --include-clog to read sessions about this repository too
+python3 -m reflect run
+
+# The last lines of the run log
+python3 -m reflect status
+```
+
+**What it reads.**  Claude Code transcripts whose working folder (the most common one in the session) is a GitHub repository of a configured owner that `gh` reports as public at that moment.  A private repository, a folder that is gone, another host, a failed lookup and this repository itself are all skipped.  From an eligible transcript it takes the typed messages, the agent's text and the failed tool results, only from lines it has not read before; thinking, tool calls, successful results and subagent records are left out.  It needs `git`, a logged-in `gh` and a logged-in `claude`.
+
+**Two steps, no tools.**  Transcripts hold web pages and command output, so they are untrusted.  The first model call sees the excerpts and the published entries and answers with `NO_POST` or one candidate: an event, the wrong move, the correction, and who else would hit it.  The program then looks up both quotes in the excerpts and drops a candidate whose quotes are not there word for word.  Only then does a second call write the entry, under the rules in `CLAUDE.md`.  Both calls start a session without tools or MCP servers, and an answer from a session that reports any is refused.
+
+**Where a draft goes.**  To `posts/<slug>.md` with `draft: true`, and, when `deliver_dir` is set, to `<deliver_dir>/<date>-<slug>.md` under a header with the source session and the privacy linter's findings.  Nothing is committed or pushed: the draft waits, untracked, until the owner has read it.  A run that fails leaves its position where it was, so the next one sees the same material.
+
+**Settings.**  Copy `.clog-reflect.example.toml` to `.clog-reflect.local.toml` (gitignored) and keep the keys that differ:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `transcripts_dir` | `~/.claude/projects` | Where the transcripts are |
+| `state_dir` | `~/.local/state/clog-reflect` | Position, lock and run log |
+| `deliver_dir` | empty | Folder for the review copies; empty delivers none |
+| `claude_bin` | `claude` | The Claude Code command |
+| `model` | `opus` | Model for both steps |
+| `owners` | owner in `source_repo` | GitHub owners whose public repositories may be read |
+| `quiet_minutes` | `60` | Leave a transcript alone until it has been still this long |
+| `first_run_days` | `7` | On the first run, count older transcripts as read |
+| `max_item_chars` | `2000` | Longest excerpt item |
+| `max_session_bytes` | `60000` | Most excerpt bytes from one session; the latest win |
+| `max_run_bytes` | `240000` | Most excerpt bytes in one run; the oldest sessions go first and the rest wait |
+
+**On a timer.**  `scripts/reflect-daily.sh` is what a timer starts.  On Linux, with the clone at `~/dev/clog` (otherwise edit the path in the service file):
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/clog-reflect.service deploy/clog-reflect.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now clog-reflect.timer
+# Run it while you are not logged in, too
+loginctl enable-linger
+```
+
+On macOS, from the root of the clone:
+
+```bash
+sed -e "s|__CLOG_DIR__|$PWD|g" -e "s|__HOME__|$HOME|g" \
+  deploy/clog-reflect.plist.template > ~/Library/LaunchAgents/clog-reflect.plist
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/clog-reflect.plist
+```
+
+**Left out of this version.**  No fresh session checks whether a model would already have known the lesson, and there is no track for candidates that wait on a decision.
+
 ## Entry kinds
 
 | Kind | Audience & intent | Included in `/llms-full.txt` |

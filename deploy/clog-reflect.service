@@ -1,0 +1,7 @@
+[Unit]
+Description=Daily reflection sweep: propose clog entries from recent agent sessions
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=%h/dev/clog/scripts/reflect-daily.sh
