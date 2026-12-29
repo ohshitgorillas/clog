@@ -65,7 +65,7 @@ A `draft: true` post is hidden from the built site, not from the repository: lea
 
 ## Daily reflection sweep
 
-`reflect/` looks once a day, with nobody watching, for something worth an entry in recent agent work, and drafts at most one.  The design follows [Prompting and activating agents to decide what to clog](https://clog.mgomez.ch/posts/prompting-and-activating-agents-for-clogging/) on clog.mgomez.ch.  "Nothing to post" is the usual outcome.
+`reflect/` looks once a day, with nobody watching, for something worth an entry in recent agent work, drafts at most one, has it reviewed and, when told to, publishes it.  The design follows [Prompting and activating agents to decide what to clog](https://clog.mgomez.ch/posts/prompting-and-activating-agents-for-clogging/) on clog.mgomez.ch.  "Nothing to post" is the usual outcome.
 
 ```bash
 # Count the eligible sessions and their excerpt bytes; calls no model, changes nothing
@@ -82,19 +82,31 @@ python3 -m reflect status
 
 Eligibility is decided when the sweep reads a record, and no record is read twice.  Work done while a repository was private is therefore not picked up later, when the repository turns public, and `--include-clog` only affects records that no earlier run has consumed.
 
-**Two steps, no tools.**  Transcripts hold web pages and command output, so they are untrusted.  The first model call sees the excerpts and the published entries and answers with `NO_POST` or one candidate: an event, the wrong move, the correction, and who else would hit it.  The program then looks up both quotes in the excerpts and drops a candidate whose quotes are not there word for word.  Only then does a second call write the entry, under the rules in `CLAUDE.md`.  Both calls start a session without tools or MCP servers, and an answer from a session that reports any is refused.
+**Three steps, no tools.**  Transcripts hold web pages and command output, so they are untrusted.  The first model call sees the excerpts and the published entries and answers with `NO_POST` or one candidate: an event, the wrong move, the correction, and who else would hit it.  The program then looks up both quotes in the excerpts and drops a candidate whose quotes are not there word for word.  Only then does a second call write the entry, under the rules in `CLAUDE.md`.  A third call, which is told that it did not write the entry, reviews it: does it reveal anything about the operator beyond the public repository, and does it claim anything that the excerpts do not show?  Whatever is not a clear `PASS` is a fail.  All three calls start a session without tools or MCP servers, and an answer from a session that reports any is refused.
 
-**Where a draft goes.**  To `posts/<slug>.md` with `draft: true`, and, when `deliver_dir` is set, to `<deliver_dir>/<date>-<slug>.md` under a header with the source session and the privacy linter's findings.  Nothing is committed or pushed: the draft waits, untracked, until the owner has read it.  A run that fails leaves its position where it was, so the next one sees the same material.
+**Where a draft goes.**  To `<state_dir>/drafts/<slug>.md` with `draft: true`, and, when `deliver_dir` is set, to `<deliver_dir>/<date>-<slug>.md` under a header with the source session, the privacy linter's findings, the reviewer's verdict and reasons, and the entry's status.  An entry with a finding or a failed review stays there as a draft.  A run that fails leaves its position where it was, so the next one sees the same material.
+
+**Publishing.**  Off by default, and then nothing is committed or pushed anywhere.  With `publish = true`, an entry with no finding and a `PASS` goes live without a person reading it first: the sweep sets `draft: false`, commits the entry and pushes it to `origin/main` through `gh`'s login.  It does that in a clone of its own, `<state_dir>/publish-clone`, which it resets to `origin/main` before each use.  The checkout it runs from is only read, since other sessions may have it on any branch with work in progress.  The clone has the commit gate on, with the checkout's denylist and commit identity.
+
+When the gate refuses the commit or the push fails, the entry waits as a draft, and its delivered copy says why.  Each later run tries again before it does anything else, as long as the draft is still exactly the text that was reviewed; an edited one no longer waits, and has to be submitted.
+
+```bash
+# Lint and review a draft written by hand or edited, and publish it when it passes
+python3 -m reflect submit path/to/draft.md
+```
+
+`submit` needs `draft: true` in the file and leaves the file as it is.  The reviewer gets no excerpts, only the entry and the repositories in its `repos` field, which it takes to be public.  The exit status is 0 only when the entry was published.
 
 **Settings.**  Copy `.clog-reflect.example.toml` to `.clog-reflect.local.toml` (gitignored) and keep the keys that differ:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `transcripts_dir` | `~/.claude/projects` | Where the transcripts are |
-| `state_dir` | `~/.local/state/clog-reflect` | Position, lock and run log |
+| `state_dir` | `~/.local/state/clog-reflect` | Position, lock, run log, drafts and the publishing clone |
 | `deliver_dir` | empty | Folder for the review copies; empty delivers none |
+| `publish` | `false` | Commit and push an entry that passes the linter and the review |
 | `claude_bin` | `claude` | The Claude Code command |
-| `model` | `opus` | Model for both steps |
+| `model` | `opus` | Model for all three steps |
 | `owners` | owner in `source_repo` | GitHub owners whose public repositories may be read |
 | `quiet_minutes` | `60` | Leave a transcript alone until it has been still this long |
 | `first_run_days` | `7` | On the first run, count older transcripts as read |
