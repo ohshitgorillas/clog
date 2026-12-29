@@ -321,6 +321,7 @@ class ExcerptTests(ReflectCase):
                 user("HIDDEN sidechain", isSidechain=True),
                 assistant(text("HIDDEN sidechain"), isSidechain=True),
                 user("HIDDEN meta", isMeta=True),
+                user("HIDDEN summary", isCompactSummary=True),
                 user("<command-name>HIDDEN</command-name>"),
                 user("<local-command-stdout>HIDDEN</local-command-stdout>"),
                 user([text("<system-reminder>HIDDEN</system-reminder>")]),

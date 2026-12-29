@@ -24,6 +24,9 @@ from .config import Config, parse_github_url
 # User text the harness wrote, not the person.
 HARNESS_PREFIXES = ("<local-command-", "<command-", "<system-reminder", "<task-notification")
 
+# Records of a subagent, and records the harness wrote in the person's name.
+SKIPPED_FLAGS = ("isSidechain", "isMeta", "isCompactSummary")
+
 
 @dataclass(frozen=True)
 class Item:
@@ -100,7 +103,7 @@ def _result_text(content: Any) -> str:
 def _texts(record: dict[str, Any]) -> Iterator[tuple[str, str]]:
     """Yield (role, text) for the parts of a record that an excerpt may hold."""
     message = record.get("message")
-    if record.get("isSidechain") or record.get("isMeta") or not isinstance(message, dict):
+    if any(record.get(flag) for flag in SKIPPED_FLAGS) or not isinstance(message, dict):
         return
     role = record["type"]
     content = message.get("content")
