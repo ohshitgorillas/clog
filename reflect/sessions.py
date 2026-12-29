@@ -141,6 +141,11 @@ class _Repositories:
             return None
         return result.stdout if result.returncode == 0 else None
 
+    def require_gh(self) -> None:
+        """Stop when no lookup could succeed: that would pass for a quiet day."""
+        if self._output(["gh", "auth", "status"]) is None:
+            raise ReflectError("gh is not usable")
+
     def _is_public(self, repo: str) -> bool:
         key = repo.lower()
         if key not in self._public:
@@ -243,6 +248,7 @@ def collect(
     first_run = positions is None
     after = dict(positions or {})
     repositories = _Repositories(config, runner, include_clog)
+    repositories.require_gh()
     found: list[Session] = []
     for mtime, path, size in transcripts:
         key = str(path)

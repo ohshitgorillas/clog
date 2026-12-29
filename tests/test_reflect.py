@@ -52,6 +52,7 @@ class FakeRunner:
         self.commands: list[list[str]] = []
         self.origins: dict[str, str] = {}
         self.visibility: dict[str, str] = {}
+        self.logged_in = True
         # Output of the model sessions to come, and what each was given.
         self.sessions: list[str | Exception] = []
         self.prompts: list[str] = []
@@ -64,6 +65,8 @@ class FakeRunner:
         if args[0] == "git" and args[3:] == ["remote", "get-url", "origin"]:
             url = self.origins.get(args[2])
             return self._done(args, url + "\n" if url else None)
+        if args == ["gh", "auth", "status"]:
+            return self._done(args, "" if self.logged_in else None)
         if args[:3] == ["gh", "repo", "view"]:
             answer = self.visibility.get(args[3])
             return self._done(args, json.dumps({"visibility": answer}) if answer else None)
@@ -221,16 +224,10 @@ class EligibilityTests(ReflectCase):
         self.assertEqual(sweep.taken + sweep.waiting, ())
         self.assertEqual(sweep.positions, {})
 
-    def test_missing_gh_counts_as_not_public(self) -> None:
-        self.write("s1", self.widget, [user("hello")])
-
-        def no_gh(args: list[str], **options: object) -> subprocess.CompletedProcess[str]:
-            if args[0] == "gh":
-                raise FileNotFoundError("gh")
-            return self.runner(args)
-
-        sweep = collect(load_config(self.root), None, no_gh, now=NOW)
-        self.assertEqual(sweep.taken, ())
+    def test_one_failed_lookup_leaves_the_others(self) -> None:
+        self.write("s1", self.add_repo("unknown", None), [user("private words")])
+        self.write("s2", self.widget, [user("hello")])
+        self.assertEqual([s.session_id for s in self.collect().taken], ["s2"])
 
     def test_own_repository_on_request(self) -> None:
         self.write("s1", self.add_repo("clog", "PUBLIC"), [user("hello")])
@@ -281,8 +278,10 @@ class EligibilityTests(ReflectCase):
         for name in ("s1", "s2", "s3"):
             self.write(name, self.widget, [user("a"), user("b"), user("c", cwd=str(inner))])
         self.collect()
-        programs = [args[0] for args in self.runner.commands]
-        self.assertEqual((programs.count("git"), programs.count("gh")), (2, 1))
+        lookups = [args[:2] for args in self.runner.commands]
+        self.assertEqual(
+            (lookups.count(["git", "-C"]), lookups.count(["gh", "repo"])), (2, 1)
+        )
 
     def test_quiet_window(self) -> None:
         self.write("s1", self.widget, [user("hello")], age=10 * 60)
@@ -608,6 +607,25 @@ class RunTests(ReflectCase):
                 self.runner.sessions = [output]
                 self.assert_failed_clean(message)
                 self.assertNotIn("SECRET PROMPT", self.log()[-1])
+
+    def test_unusable_gh_fails_the_run(self) -> None:
+        fake = self.runner
+
+        def no_gh(args: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+            if args[0] == "gh":
+                raise FileNotFoundError(2, "No such file or directory")
+            return fake(args, **options)
+
+        fake.logged_in = False
+        for runner in (fake, no_gh):
+            with self.subTest(runner=runner):
+                self.runner = runner
+                status, output = self.run_main("run", "--dry-run")
+                self.assertEqual(status, 1)
+                self.assertIn("gh is not usable", output)
+                self.assert_failed_clean("gh is not usable$")
+        self.assertEqual(fake.prompts, [])
+        self.assertFalse(any(args[:2] == ["gh", "repo"] for args in fake.commands))
 
     def test_model_folder_must_be_empty(self) -> None:
         (self.state_dir / "empty").mkdir(parents=True)
