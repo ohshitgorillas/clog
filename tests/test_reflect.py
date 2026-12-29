@@ -211,23 +211,65 @@ class EligibilityTests(ReflectCase):
     def test_everything_else_yields_no_items(self) -> None:
         cases = {
             "private": self.add_repo("secret", "PRIVATE"),
-            "lookup-failed": self.add_repo("unknown", None),
             "not-github": self.add_repo("elsewhere", "PUBLIC", f"https://gitlab.com/{OWNER}/elsewhere"),
             "other-owner": self.add_repo("theirs", "PUBLIC", "https://github.com/someone/theirs"),
             "missing-folder": str(self.base / "work" / "gone"),
             "relative-folder": "widget",
             "own-repository": self.add_repo("clog", "PUBLIC"),
         }
-        for name, folder in cases.items():
-            self.write(name, folder, [user("private words")])
+        paths = [
+            self.write(name, folder, [user("private words")]) for name, folder in cases.items()
+        ]
         sweep = self.collect()
         self.assertEqual(sweep.taken + sweep.waiting, ())
-        self.assertEqual(sweep.positions, {})
+        # Judged for good: consumed, and not opened again.
+        self.assertEqual(sweep.positions, {str(p): p.stat().st_size for p in paths})
+        for path in paths:
+            path.chmod(0)
+            self.addCleanup(path.chmod, 0o600)
+        self.assertEqual(self.collect(sweep.positions).positions, sweep.positions)
 
-    def test_one_failed_lookup_leaves_the_others(self) -> None:
-        self.write("s1", self.add_repo("unknown", None), [user("private words")])
-        self.write("s2", self.widget, [user("hello")])
-        self.assertEqual([s.session_id for s in self.collect().taken], ["s2"])
+    def test_failed_lookup_holds_the_whole_transcript_back(self) -> None:
+        unknown = self.add_repo("unknown", None)
+        first = [user("already read")]
+        held = self.write("s1", self.widget, first)
+        positions = self.collect().positions
+        self.write("s1", self.widget, [*first, user("public"), user("unsettled", cwd=unknown)])
+        fresh = self.write("s2", unknown, [user("unsettled")])
+        self.write("s3", self.widget, [user("hello")])
+        sweep = self.collect(positions)
+        self.assertEqual([s.session_id for s in sweep.taken + sweep.waiting], ["s3"])
+        self.assertEqual(sweep.positions[str(held)], positions[str(held)])
+        self.assertNotIn(str(fresh), sweep.positions)
+        # Once the lookup answers, the same records are judged and consumed.
+        self.runner.visibility[f"{OWNER}/unknown"] = "PRIVATE"
+        sweep = self.collect(sweep.positions)
+        self.assertEqual([i.text for s in sweep.taken for i in s.items], ["public"])
+        self.assertEqual(sweep.positions[str(held)], held.stat().st_size)
+        self.assertEqual(sweep.positions[str(fresh)], fresh.stat().st_size)
+
+    def test_unusable_lookups_settle_nothing(self) -> None:
+        self.write("s1", self.widget, [user("hello")])
+
+        def broken(program: str, outcome: str | Exception):
+            def run(args: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+                if args[0] != program or args[1] == "auth":
+                    return self.runner(args)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return subprocess.CompletedProcess(args, 0, outcome, "")
+
+            return run
+
+        for runner in (
+            broken("git", FileNotFoundError("git")),
+            broken("git", subprocess.TimeoutExpired("git", 30)),
+            broken("gh", subprocess.TimeoutExpired("gh", 30)),
+            broken("gh", "not json"),
+            broken("gh", "{}"),
+        ):
+            sweep = collect(load_config(self.root), None, runner, now=NOW)
+            self.assertEqual((sweep.taken, sweep.positions), ((), {}))
 
     def test_own_repository_on_request(self) -> None:
         self.write("s1", self.add_repo("clog", "PUBLIC"), [user("hello")])
@@ -241,7 +283,7 @@ class EligibilityTests(ReflectCase):
     def test_each_record_is_judged_by_its_own_folder(self) -> None:
         private = self.add_repo("secret", "PRIVATE")
         gadget = self.add_repo("gadget", "PUBLIC")
-        self.write(
+        path = self.write(
             "s1",
             self.widget,
             [
@@ -252,7 +294,9 @@ class EligibilityTests(ReflectCase):
                 user("public three", cwd=gadget),
             ],
         )
-        (session,) = self.collect().taken
+        sweep = self.collect()
+        (session,) = sweep.taken
+        self.assertEqual(sweep.positions[str(path)], path.stat().st_size)
         self.assertEqual(
             [(item.seq, item.repo, item.text) for item in session.items],
             [

@@ -4,8 +4,11 @@ Note [Eligibility before excerpts]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A session can move between folders, so every record is judged by its own.  Its
 message is looked at only after that folder has proved to be in a public GitHub
-repository of a configured owner.  Every doubt (no folder, no remote, a failed
-lookup) means "not public".
+repository of a configured owner.
+
+A folder that proves to be anything else is settled: its records are consumed
+unread.  When a lookup fails nothing is settled, so the whole transcript waits
+for a later run and yields nothing in this one.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from typing import Any, Iterator
+from typing import Any, Iterator, Literal
 
 from . import ReflectError, Runner
 from .config import Config, parse_github_url
@@ -121,6 +124,10 @@ def _texts(record: dict[str, Any]) -> Iterator[tuple[str, str]]:
             yield "tool_error", _result_text(block.get("content"))
 
 
+class _LookupFailed(Exception):
+    """A folder could not be judged in this run, one way or the other."""
+
+
 class _Repositories:
     """Answers whether a folder is in an eligible repository.
 
@@ -131,8 +138,9 @@ class _Repositories:
         self._config = config
         self._runner = runner
         self._include_clog = include_clog
-        self._public: dict[str, bool] = {}
-        self._folders: dict[str, str | None] = {}
+        # None in the first and False in the second: the lookup failed.
+        self._visibility: dict[str, str | None] = {}
+        self._folders: dict[str, str | None | Literal[False]] = {}
 
     def _output(self, args: list[str]) -> str | None:
         try:
@@ -146,26 +154,36 @@ class _Repositories:
         if self._output(["gh", "auth", "status"]) is None:
             raise ReflectError("gh is not usable")
 
-    def _is_public(self, repo: str) -> bool:
+    def _visibility_of(self, repo: str) -> str | None:
+        """Return what gh answers, such as "PUBLIC", or None when it gives no answer."""
         key = repo.lower()
-        if key not in self._public:
+        if key not in self._visibility:
             answer = self._output(["gh", "repo", "view", repo, "--json", "visibility"])
-            if answer is None:
-                print(f"reflect: visibility lookup failed for {repo}; skipped", file=sys.stderr)
             try:
                 data = json.loads(answer or "")
             except ValueError:
                 data = None
-            self._public[key] = isinstance(data, dict) and data.get("visibility") == "PUBLIC"
-        return self._public[key]
+            value = data.get("visibility") if isinstance(data, dict) else None
+            self._visibility[key] = value if isinstance(value, str) and value else None
+        return self._visibility[key]
 
     def eligible(self, folder: Any) -> str | None:
-        """Return "owner/name" when records made in the folder may be read, else None."""
+        """Return "owner/name" when records made in the folder may be read, else None.
+
+        Raises _LookupFailed when that could not be found out.
+        """
         if not isinstance(folder, str):
             return None
         if folder not in self._folders:
-            self._folders[folder] = self._look_up(folder)
-        return self._folders[folder]
+            try:
+                self._folders[folder] = self._look_up(folder)
+            except _LookupFailed as exc:
+                print(f"reflect: {exc}; its transcripts wait for a later run", file=sys.stderr)
+                self._folders[folder] = False
+        repo = self._folders[folder]
+        if repo is False:
+            raise _LookupFailed
+        return repo
 
     def _look_up(self, folder: str) -> str | None:
         # A NUL would make the path unusable; is_absolute() rules out "" and "-x".
@@ -174,35 +192,37 @@ class _Repositories:
         try:
             if not Path(folder).is_dir():
                 return None
-        except (OSError, ValueError):
-            return None
-        url = self._output(["git", "-C", folder, "remote", "get-url", "origin"])
-        parsed = parse_github_url(url) if url else None
+            result = self._runner(["git", "-C", folder, "remote", "get-url", "origin"])
+        except (OSError, subprocess.SubprocessError) as exc:
+            # Not git's answer but none at all: git or the folder can't be reached.
+            raise _LookupFailed(f"cannot look into {folder}") from exc
+        parsed = parse_github_url(result.stdout) if result.returncode == 0 else None
         if parsed is None or parsed[0].lower() not in self._config.owners:
             return None
         repo = "/".join(parsed)
         if repo.lower() == self._config.clog_repo and not self._include_clog:
             return None
-        return repo if self._is_public(repo) else None
+        visibility = self._visibility_of(repo)
+        if visibility is None:
+            raise _LookupFailed(f"visibility lookup failed for {repo}")
+        return repo if visibility == "PUBLIC" else None
 
 
 def _read_session(
     path: Path, start: int, size: int, config: Config, repositories: _Repositories
-) -> Session | None:
-    """Read on from a byte offset; None when no record there may be read.
+) -> Session:
+    """Read on from a byte offset; the session may turn out to hold no items.
 
-    The session holds the latest items that fit its cap, and may hold none.
+    Raises _LookupFailed at the first record whose folder could not be judged.
     """
     kept: deque[tuple[Item, int]] = deque()
     total = 0
     seq = 0
     end = start
-    any_eligible = False
     for end, record in _records(path, start, size):
         repo = repositories.eligible(record.get("cwd"))
         if repo is None:
             continue
-        any_eligible = True
         timestamp = record.get("timestamp")
         for role, text in _texts(record):
             if not text.strip():
@@ -220,8 +240,6 @@ def _read_session(
             total += kept[-1][1]
             while total > config.max_session_bytes:
                 total -= kept.popleft()[1]
-    if not any_eligible:
-        return None
     return Session(path, path.stem, tuple(item for item, _ in kept), total, end)
 
 
@@ -264,8 +282,9 @@ def collect(
         start = after.get(key, 0)
         if size == start:
             continue
-        session = _read_session(path, start, size, config, repositories)
-        if session is None:
+        try:
+            session = _read_session(path, start, size, config, repositories)
+        except _LookupFailed:
             continue
         if session.items:
             found.append(session)
